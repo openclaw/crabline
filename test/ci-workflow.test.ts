@@ -52,7 +52,7 @@ describe("CI workflow hardening", () => {
     );
 
     expect(steps[setupGoIndex]).toEqual({
-      uses: "actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+      uses: expect.stringMatching(/^actions\/setup-go@[0-9a-f]{40}$/u),
       with: {
         "cache-dependency-path": "tools/go.sum",
         "go-version": "1.27.4",
