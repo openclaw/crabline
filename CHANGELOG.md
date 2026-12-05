@@ -2,10 +2,13 @@
 
 ## Unreleased
 
-- Refresh Feishu client test coverage, formatter/lint/build dependencies, and pinned CI actions within the seven-day cooldown while retaining Node 22 support and security overrides. Thanks @dependabot!
+## 0.2.3 - 2026-12-05
+
+**Highlights:** Preserve Telegram reply context across sent, edited, and inbound messages; refresh runtime dependencies and development tooling while retaining Node 22 support.
 
 - Preserve Telegram reply context for sent, edited and inbound messages; record assigned send IDs and forward bridge reply IDs, rejecting missing or cross-chat/thread targets without consuming IDs. Thanks @amittell! #377
 - Refresh WebSocket, RE2, Matrix, lint and build dependencies within the seven-day cooldown, and use Go 1.27.4 for workflow tooling while retaining Node 22 support. Thanks @dependabot!
+- Refresh Feishu client test coverage, formatter/lint/build dependencies, and pinned CI actions within the seven-day cooldown while retaining Node 22 support and security overrides. Thanks @dependabot!
 
 ## 0.2.2 - 2026-11-15
 
