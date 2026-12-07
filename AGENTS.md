@@ -38,3 +38,8 @@
 Use `--max-priority P3` with the shared autoreview helper to preserve this
 repository's existing P0–P3 review gate. Follow the
 [shared skill setup](.agents/skills/autoreview/SKILL.md) before running it.
+
+## Pull requests
+
+- Keep **Allow edits from maintainers** enabled for pull requests so maintainers
+  can help update the branch when needed.
