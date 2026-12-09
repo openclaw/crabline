@@ -35,7 +35,7 @@
   },
   "scripts": {
     "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "npm run generate:feishu && tsc -p tsconfig.build.json",
     "clean": "node -e \"const fs = require('node:fs'); for (const path of ['dist', 'coverage']) fs.rmSync(path, { recursive: true, force: true })\"",
     "dev": "tsx src/bin/crabline.ts",
     "doctor": "tsx src/bin/crabline.ts doctor",
@@ -45,10 +45,10 @@
     "lint": "pnpm format:check && pnpm typecheck && oxlint --deny-warnings --allow vitest/require-mock-type-parameters --type-aware --tsconfig tsconfig.test.json src test tools vitest.config.ts",
     "prepare": "npm run build",
     "run": "tsx src/bin/crabline.ts run",
-    "test": "vitest run",
-    "test:coverage": "vitest run --coverage",
-    "test:watch": "vitest",
-    "typecheck": "tsc -p tsconfig.test.json",
+    "test": "npm run generate:feishu && vitest run",
+    "test:coverage": "npm run generate:feishu && vitest run --coverage",
+    "test:watch": "npm run generate:feishu && vitest",
+    "typecheck": "npm run generate:feishu && tsc -p tsconfig.test.json",
     "verify": "pnpm lint && pnpm build && pnpm test:coverage",
     "check": "pnpm verify",
     "generate:feishu": "node tools/generate-feishu-wire.mjs && oxfmt --write src/servers/feishu-wire.generated.js"
