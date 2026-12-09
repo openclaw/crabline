@@ -6,3 +6,5 @@ node_modules
 .clawpatch/
 
 __pycache__/
+
+/src/servers/feishu-wire.generated.js

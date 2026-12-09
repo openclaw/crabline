@@ -327,9 +327,28 @@ describe("production package", () => {
       const { stdout: importOutput } = await execFileAsync(
         process.execPath,
         [
+          "--disallow-code-generation-from-strings",
           "--input-type=module",
           "--eval",
-          'const pkg = await import("@openclaw/crabline"); console.log(JSON.stringify(Object.keys(pkg).sort()));',
+          `
+          import assert from "node:assert/strict";
+          const pkg = await import("@openclaw/crabline");
+          const { decodeFeishuFrame, encodeFeishuFrame } = await import(
+            new URL("./servers/feishu-wire.js", import.meta.resolve("@openclaw/crabline"))
+          );
+          const frame = { SeqID: "0", LogID: "0", service: 0, method: 0, headers: [] };
+          assert.deepEqual(decodeFeishuFrame(Buffer.from("0800100018002000", "hex")), frame);
+          assert.equal(Buffer.from(encodeFeishuFrame(frame)).toString("hex"), "0800100018002000");
+          const full = { ...frame, SeqID: "18446744073709551615", LogID: "9007199254740993",
+            headers: [{ key: "type", value: "event" }], payloadEncoding: "json",
+            payloadType: "event", payload: Buffer.from("消息"), LogIDNew: "log-id" };
+          assert.deepEqual(decodeFeishuFrame(encodeFeishuFrame(full)), full);
+          for (const hex of ["100018002000", "080018002000", "080010002000", "080010001800",
+            "08001000180020002a03120178", "08001000180020002a030a0178"]) {
+            assert.throws(() => decodeFeishuFrame(Buffer.from(hex, "hex")), /missing required/);
+          }
+          console.log(JSON.stringify(Object.keys(pkg).sort()));
+          `,
         ],
         { cwd: consumerDirectory },
       );

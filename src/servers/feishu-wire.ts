@@ -1,4 +1,4 @@
-import protobuf from "protobufjs/light.js";
+import { Frame as frameType } from "./feishu-wire.generated.js";
 
 export type FeishuFrame = {
   SeqID: string;
@@ -11,33 +11,6 @@ export type FeishuFrame = {
   payload?: Uint8Array;
   LogIDNew?: string;
 };
-
-// The official protocol is proto2. A private root avoids modifying protobuf's
-// shared descriptor registry; SDK clients that reconfigure Long run separately.
-const root = protobuf.Root.fromJSON({
-  nested: {
-    Header: {
-      fields: {
-        key: { type: "string", id: 1, rule: "required" },
-        value: { type: "string", id: 2, rule: "required" },
-      },
-    },
-    Frame: {
-      fields: {
-        SeqID: { type: "uint64", id: 1, rule: "required" },
-        LogID: { type: "uint64", id: 2, rule: "required" },
-        service: { type: "int32", id: 3, rule: "required" },
-        method: { type: "int32", id: 4, rule: "required" },
-        headers: { type: "Header", id: 5, rule: "repeated" },
-        payloadEncoding: { type: "string", id: 6 },
-        payloadType: { type: "string", id: 7 },
-        payload: { type: "bytes", id: 8 },
-        LogIDNew: { type: "string", id: 9 },
-      },
-    },
-  },
-}).resolveAll();
-const frameType = root.lookupType("Frame");
 
 export function encodeFeishuFrame(frame: FeishuFrame): Uint8Array {
   for (const value of [frame.SeqID, frame.LogID]) {
