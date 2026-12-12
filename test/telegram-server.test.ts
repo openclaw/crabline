@@ -2473,7 +2473,7 @@ describe("telegram local provider server", () => {
           "",
           "700",
           `--${boundary} \t`,
-          'Content-Disposition: form-data; name="document"; filename=" split%22name%20\\\"quoted\\\"\\\\folder.bin "',
+          'Content-Disposition: form-data; name="document"; filename=" split%22name%20\\"quoted\\"\\\\folder.bin "',
           "Content-Type: application/octet-stream",
           "",
           "",

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Patch the protobuf generator's glob dependency and refresh WebSocket, Node 22 declarations, Matrix test coverage, lint/build tooling, and CodeQL within the seven-day cooldown. Thanks @dependabot!
+
 ## 0.2.3 - 2026-12-05
 
 **Highlights:** Preserve Telegram reply context across sent, edited, and inbound messages; refresh runtime dependencies and development tooling while retaining Node 22 support.
