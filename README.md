@@ -109,6 +109,16 @@ Bearer authentication (not DPoP) at
 served. Set `responseText` for a deterministic text response or
 `interactionStatus: "quota-exhausted"` for a Google-shaped monthly-quota HTTP 429.
 
+The text-only fixture accepts `input` as a string, a single text object
+(`{ "type": "text", "text": "…" }`), a nonempty list of those objects, or a
+nonempty list of transcript steps. Both `user_input` and `model_output` steps
+require a nonempty `content` list of text objects. A `thought` step accepts a
+nonempty opaque `signature` string, a nonempty `summary` list of text objects,
+or both. A signed thought can also have an empty summary. Do not mix content
+objects and steps in the same top-level list. Tools and multimodal inputs are
+not supported. JSON responses and SSE interaction objects include RFC 3339
+`created` and `updated` timestamps.
+
 ## Quality Gate
 
 ```bash
