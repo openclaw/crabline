@@ -2,6 +2,11 @@ export { resolveTelegramAdapterConfig } from "./providers/builtin/telegram.js";
 export { resolveWhatsAppAdapterConfig } from "./providers/builtin/whatsapp.js";
 export { startDiscordServer } from "./servers/discord.js";
 export { startFeishuServer } from "./servers/feishu.js";
+export { startGooglePlanServer } from "./servers/google-plan.js";
+export type {
+  StartedGooglePlanServer,
+  StartGooglePlanServerParams,
+} from "./servers/google-plan.js";
 export type {
   FeishuServerManifest,
   StartedFeishuServer,
