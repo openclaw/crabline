@@ -1,0 +1,24 @@
+import { Frame as frameType } from "./feishu-wire.generated.js";
+export function encodeFeishuFrame(frame) {
+    for (const value of [frame.SeqID, frame.LogID]) {
+        if (!/^(0|[1-9][0-9]*)$/u.test(value) || BigInt(value) > 0xffffffffffffffffn) {
+            throw new Error("Feishu frame IDs must be uint64 decimal strings.");
+        }
+    }
+    const message = frameType.fromObject(frame);
+    const error = frameType.verify(message);
+    if (error) {
+        throw new Error(error);
+    }
+    return frameType.encode(message).finish();
+}
+export function decodeFeishuFrame(bytes) {
+    return frameType.toObject(frameType.decode(bytes), {
+        longs: String,
+        arrays: true,
+    });
+}
+export function feishuHeader(frame, key) {
+    return frame.headers.find((header) => header.key === key)?.value;
+}
+//# sourceMappingURL=feishu-wire.js.map

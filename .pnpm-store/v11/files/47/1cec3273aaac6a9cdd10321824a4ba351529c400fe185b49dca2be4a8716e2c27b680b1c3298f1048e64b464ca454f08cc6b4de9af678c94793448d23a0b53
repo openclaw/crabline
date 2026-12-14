@@ -1,0 +1,20 @@
+export type StartGooglePlanServerParams = {
+    port?: number;
+    /** Use the canonical Google token URI in proofs when a test remaps transport only. */
+    tokenAudience?: "local" | "google";
+    responseText?: string;
+    interactionStatus?: "ok" | "quota-exhausted";
+};
+export type StartedGooglePlanServer = {
+    manifest: {
+        provider: "google-plan";
+        baseUrl: string;
+        authorizeUrl: string;
+        tokenUrl: string;
+        tokenAudience: string;
+        interactionsUrl: string;
+    };
+    close(): Promise<void>;
+};
+/** Local-only Google OAuth and Gemini per-user quota Interactions mock. */
+export declare function startGooglePlanServer(params?: StartGooglePlanServerParams): Promise<StartedGooglePlanServer>;

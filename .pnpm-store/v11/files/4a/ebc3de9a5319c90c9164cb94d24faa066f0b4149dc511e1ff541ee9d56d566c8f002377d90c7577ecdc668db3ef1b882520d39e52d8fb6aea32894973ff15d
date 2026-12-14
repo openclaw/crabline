@@ -1,0 +1,46 @@
+import { n as formatFile, r as sortTailwindClasses, t as formatEmbeddedDoc } from "./apis-Bif1vH9X.js";
+import { n as toNullable, t as toFormatFileResult } from "./napi-callbacks-aHVL3iBf.js";
+//#region src-js/index.ts
+/**
+* Define an oxfmt configuration with type inference.
+*/
+function defineConfig(config) {
+	return config;
+}
+let BINDINGS_CACHE = null;
+/**
+* Format the given source text according to the specified options.
+*
+* Config files are not discovered, `options` are used as is.
+* Relative paths in `options` (e.g. `sortTailwindcss.config`) are resolved against `process.cwd()`.
+*/
+async function format(fileName, sourceText, options) {
+	if (typeof fileName !== "string") throw new TypeError("`fileName` must be a string");
+	if (typeof sourceText !== "string") throw new TypeError("`sourceText` must be a string");
+	BINDINGS_CACHE ??= await import("./bindings-CsxhX77E.js").then((n) => n.t);
+	return BINDINGS_CACHE.format(fileName, sourceText, options ?? {}, (options, code) => toFormatFileResult(formatFile({
+		options,
+		code
+	})), (options, code) => toNullable(formatEmbeddedDoc({
+		options,
+		code
+	})), (options, classes) => toNullable(sortTailwindClasses({
+		options,
+		classes
+	})));
+}
+/**
+* Format a JS/TS snippet for Prettier `textToDoc()` plugin flow.
+*/
+async function jsTextToDoc(sourceExt, sourceText, oxfmtPluginOptionsJson) {
+	BINDINGS_CACHE ??= await import("./bindings-CsxhX77E.js").then((n) => n.t);
+	return BINDINGS_CACHE.jsTextToDoc(sourceExt, sourceText, oxfmtPluginOptionsJson, () => toFormatFileResult(Promise.reject("formatFile is unavailable for jsTextToDoc")), (options, code) => toNullable(formatEmbeddedDoc({
+		options,
+		code
+	})), (options, classes) => toNullable(sortTailwindClasses({
+		options,
+		classes
+	})));
+}
+//#endregion
+export { defineConfig, format, jsTextToDoc };

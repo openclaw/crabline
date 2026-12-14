@@ -1,0 +1,61 @@
+declare const $root: {
+    Header: {
+        (properties: any): void;
+        encode: (message: any, writer: any, _depth: any) => any;
+        decode: (reader: any, length: any, _end: any, _depth: any, _target: any) => any;
+        verify: (message: any, _depth: any) => "key: string expected" | "max depth exceeded" | "object expected" | "value: string expected" | null;
+        fromObject: (object: any, _depth: any) => any;
+        toObject: (message: any, options: any, _depth: any) => {
+            key: any;
+            value: any;
+        };
+    };
+    Frame: {
+        (properties: any): void;
+        encode: (message: any, writer: any, _depth: any) => any;
+        decode: (reader: any, length: any, _end: any, _depth: any, _target: any) => any;
+        verify: (message: any, _depth: any) => string | null;
+        fromObject: (object: any, _depth: any) => any;
+        toObject: (message: any, options: any, _depth: any) => {
+            headers: any;
+            SeqID: any;
+            LogID: any;
+            service: any;
+            method: any;
+            payloadEncoding: any;
+            payloadType: any;
+            payload: any;
+            LogIDNew: any;
+        };
+    };
+};
+export declare const Header: {
+    (properties: any): void;
+    encode: (message: any, writer: any, _depth: any) => any;
+    decode: (reader: any, length: any, _end: any, _depth: any, _target: any) => any;
+    verify: (message: any, _depth: any) => "key: string expected" | "max depth exceeded" | "object expected" | "value: string expected" | null;
+    fromObject: (object: any, _depth: any) => any;
+    toObject: (message: any, options: any, _depth: any) => {
+        key: any;
+        value: any;
+    };
+};
+export declare const Frame: {
+    (properties: any): void;
+    encode: (message: any, writer: any, _depth: any) => any;
+    decode: (reader: any, length: any, _end: any, _depth: any, _target: any) => any;
+    verify: (message: any, _depth: any) => string | null;
+    fromObject: (object: any, _depth: any) => any;
+    toObject: (message: any, options: any, _depth: any) => {
+        headers: any;
+        SeqID: any;
+        LogID: any;
+        service: any;
+        method: any;
+        payloadEncoding: any;
+        payloadType: any;
+        payload: any;
+        LogIDNew: any;
+    };
+};
+export { $root as default };

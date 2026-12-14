@@ -1,0 +1,97 @@
+{
+  "name": "@openclaw/crabline",
+  "version": "0.2.3",
+  "description": "Standalone CLI for deterministic messaging provider E2E tests",
+  "homepage": "https://github.com/openclaw/crabline#readme",
+  "bugs": {
+    "url": "https://github.com/openclaw/crabline/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/openclaw/crabline"
+  },
+  "bin": {
+    "crabline": "dist/src/bin/crabline.js"
+  },
+  "files": [
+    "assets/crabline-banner.svg",
+    "dist/src",
+    "README.md",
+    "docs/channel-setup.md",
+    "fixtures/examples/crabline.example.yaml"
+  ],
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "imports": {
+    "#package.json": "./package.json"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    }
+  },
+  "scripts": {
+    "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "build": "npm run generate:feishu && tsc -p tsconfig.build.json",
+    "clean": "node -e \"const fs = require('node:fs'); for (const path of ['dist', 'coverage']) fs.rmSync(path, { recursive: true, force: true })\"",
+    "dev": "tsx src/bin/crabline.ts",
+    "doctor": "tsx src/bin/crabline.ts doctor",
+    "fixtures": "tsx src/bin/crabline.ts fixtures",
+    "format": "oxfmt --write .",
+    "format:check": "oxfmt --check .",
+    "lint": "pnpm format:check && pnpm typecheck && oxlint --deny-warnings --allow vitest/require-mock-type-parameters --type-aware --tsconfig tsconfig.test.json src test tools vitest.config.ts",
+    "prepare": "npm run build",
+    "run": "tsx src/bin/crabline.ts run",
+    "test": "npm run generate:feishu && vitest run",
+    "test:coverage": "npm run generate:feishu && vitest run --coverage",
+    "test:watch": "npm run generate:feishu && vitest",
+    "typecheck": "npm run generate:feishu && tsc -p tsconfig.test.json",
+    "verify": "pnpm lint && pnpm build && pnpm test:coverage",
+    "check": "pnpm verify",
+    "generate:feishu": "node tools/generate-feishu-wire.mjs && oxfmt --write src/servers/feishu-wire.generated.js"
+  },
+  "dependencies": {
+    "@types/node": "^22.20.7",
+    "commander": "^15.1.0",
+    "curve25519-js": "^0.0.4",
+    "libsignal": "6.0.0",
+    "picocolors": "^1.1.1",
+    "proper-lockfile": "4.1.2",
+    "protobufjs": "8.8.1",
+    "re2js": "2.10.0",
+    "ws": "^8.23.1",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@larksuiteoapi/node-sdk": "1.77.0",
+    "@types/proper-lockfile": "4.1.4",
+    "@types/ws": "^8.18.2",
+    "@typescript/native": "npm:typescript@^7.0.2",
+    "@vitest/coverage-v8": "^5.1.0",
+    "baileys": "7.0.0-rc14",
+    "matrix-js-sdk": "45.2.0",
+    "oxfmt": "^0.81.0",
+    "oxlint": "^1.93.0",
+    "oxlint-tsgolint": "^7.0.2007",
+    "protobufjs-cli": "2.7.1",
+    "rolldown": "1.4.0",
+    "tsx": "^4.23.15",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "vitest": "^5.1.0"
+  },
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": ">=22.13.0",
+      "onFail": "error"
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "packageManager": "pnpm@11.28.5"
+}

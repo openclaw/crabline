@@ -1,0 +1,60 @@
+import { type ServerEventObserver } from "./recorder.js";
+import { postWebhookRequestWithResponse, type WebhookAddress, type WebhookResponse } from "./webhook-target.js";
+type SlackRetryReason = "connection_failed" | "http_error" | "http_timeout" | "ssl_error" | "too_many_redirects" | "unknown_error";
+export type SlackServerManifest = {
+    adminToken: string;
+    baseUrl: string;
+    botToken: string;
+    endpoints: {
+        adminInboundUrl: string;
+        apiRoot: string;
+        eventsUrl: string;
+    };
+    env: {
+        SLACK_API_URL: string;
+        SLACK_BOT_TOKEN: string;
+        SLACK_SIGNING_SECRET: string;
+    };
+    provider: "slack";
+    recorderPath: string;
+    signingSecret: string;
+    version: 1;
+};
+export type StartedSlackServer = {
+    close(): Promise<void>;
+    manifest: SlackServerManifest;
+    setEventsRequestUrl(params: {
+        url: string;
+        signal: AbortSignal;
+    }): Promise<void>;
+};
+export type StartSlackServerParams = {
+    adminToken?: string | undefined;
+    botId?: string | undefined;
+    botToken?: string | undefined;
+    botUserId?: string | undefined;
+    chatPostMessageRateLimit?: {
+        remaining: number;
+        retryAfterSeconds: number;
+    } | undefined;
+    eventsRequestUrl?: string | undefined;
+    host?: string | undefined;
+    onEvent?: ServerEventObserver | undefined;
+    port?: number | undefined;
+    recorderPath?: string | undefined;
+    signingSecret?: string | undefined;
+};
+/** @internal */
+export declare function classifySlackRetryReason(error: unknown): SlackRetryReason;
+/** @internal */
+export declare function postSlackEventToAddresses(params: {
+    addresses?: ReadonlyArray<WebhookAddress> | undefined;
+    body: string;
+    headerEntries: ReadonlyArray<readonly [string, string]>;
+    request?: typeof postWebhookRequestWithResponse;
+    signal: AbortSignal;
+    timeoutAt: number;
+    url: URL;
+}): Promise<WebhookResponse>;
+export declare function startSlackServer(params?: StartSlackServerParams): Promise<StartedSlackServer>;
+export {};

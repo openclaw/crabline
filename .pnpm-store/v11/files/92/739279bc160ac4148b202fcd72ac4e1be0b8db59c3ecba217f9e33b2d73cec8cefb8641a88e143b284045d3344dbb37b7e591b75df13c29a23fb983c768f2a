@@ -1,0 +1,181 @@
+// package.json
+var version = "1.4.0";
+var package_default = {
+	name: "rolldown",
+	version,
+	description: "Fast JavaScript/TypeScript bundler in Rust with Rollup-compatible API.",
+	keywords: [
+		"bundler",
+		"esbuild",
+		"parcel",
+		"rolldown",
+		"rollup",
+		"webpack"
+	],
+	homepage: "https://rolldown.rs/",
+	bugs: { "url": "https://github.com/rolldown/rolldown/issues" },
+	license: "MIT",
+	repository: {
+		"type": "git",
+		"url": "git+https://github.com/rolldown/rolldown.git",
+		"directory": "packages/rolldown"
+	},
+	bin: { "rolldown": "./bin/cli.mjs" },
+	files: [
+		"bin",
+		"cli",
+		"dist",
+		"LICENSE",
+		"THIRD-PARTY-LICENSE",
+		"!dist/*.node"
+	],
+	type: "module",
+	main: "./dist/index.mjs",
+	module: "./dist/index.mjs",
+	types: "./dist/index.d.mts",
+	exports: {
+		".": {
+			"dev": "./src/index.ts",
+			"default": "./dist/index.mjs"
+		},
+		"./config": {
+			"dev": "./src/config.ts",
+			"default": "./dist/config.mjs"
+		},
+		"./experimental": {
+			"dev": "./src/experimental-index.ts",
+			"default": "./dist/experimental-index.mjs"
+		},
+		"./experimental/runtime-types": { "types": "./dist/experimental-runtime-types.d.ts" },
+		"./experimental/runtime": {
+			"types": "./dist/experimental-runtime.d.ts",
+			"default": "./dist/experimental-runtime.mjs"
+		},
+		"./filter": {
+			"dev": "./src/filter-index.ts",
+			"default": "./dist/filter-index.mjs"
+		},
+		"./getLogFilter": {
+			"dev": "./src/get-log-filter.ts",
+			"default": "./dist/get-log-filter.mjs"
+		},
+		"./parseAst": {
+			"dev": "./src/parse-ast-index.ts",
+			"default": "./dist/parse-ast-index.mjs"
+		},
+		"./package.json": "./package.json",
+		"./plugins": {
+			"dev": "./src/plugins-index.ts",
+			"default": "./dist/plugins-index.mjs"
+		},
+		"./utils": {
+			"dev": "./src/utils-index.ts",
+			"default": "./dist/utils-index.mjs"
+		}
+	},
+	publishConfig: {
+		"exports": {
+			".": "./dist/index.mjs",
+			"./config": "./dist/config.mjs",
+			"./experimental": "./dist/experimental-index.mjs",
+			"./experimental/runtime-types": { "types": "./dist/experimental-runtime-types.d.ts" },
+			"./experimental/runtime": {
+				"types": "./dist/experimental-runtime.d.ts",
+				"default": "./dist/experimental-runtime.mjs"
+			},
+			"./filter": "./dist/filter-index.mjs",
+			"./getLogFilter": "./dist/get-log-filter.mjs",
+			"./parseAst": "./dist/parse-ast-index.mjs",
+			"./package.json": "./package.json",
+			"./plugins": "./dist/plugins-index.mjs",
+			"./utils": "./dist/utils-index.mjs"
+		},
+		"access": "public",
+		"registry": "https://registry.npmjs.org/"
+	},
+	scripts: {
+		"# Scrips for binding #": "_",
+		"artifacts": "napi artifacts --cwd ./src --package-json-path ../package.json -o=../artifacts --npm-dir ../npm",
+		"build-binding": "oxnode ./build-binding.ts",
+		"build-binding:release": "pnpm build-binding --release",
+		"build-binding:profile": "pnpm build-binding --profile profile --features chrome-tracing",
+		"build-binding:wasi": "pnpm build-binding --target wasm32-wasip1-threads",
+		"build-binding:wasi:release": "pnpm build-binding --profile release-wasi --target wasm32-wasip1-threads",
+		"# Scrips for node #": "_",
+		"build-node": "node --enable-source-maps --import @oxc-node/core/register -C dev ./build.ts",
+		"build-types-check": "tsc -p ./tsconfig.check.json",
+		"build-js-glue": "pnpm run --sequential '/^build-(node|types-check)$/'",
+		"build-native:debug": "pnpm run --sequential '/^build-(binding|js-glue)$/'",
+		"build-native:release": "pnpm run --sequential '/^build-(binding:release|js-glue)$/'",
+		"build-native:profile": "pnpm run build-binding:profile && pnpm run build-js-glue",
+		"build-native:memory-profile": "pnpm run build-binding:profile --features default_global_allocator && pnpm run build-js-glue",
+		"build-wasi:debug": "TARGET='rolldown-wasi' pnpm run --sequential '/^build-(binding|binding:wasi|node)$/'",
+		"build-wasi:release": "TARGET='rolldown-wasi' pnpm run --sequential '/^build-(binding|binding:wasi:release|node)$/'",
+		"build-browser-pkg:debug": "TARGET='browser' pnpm run --sequential '/^build-(binding:wasi|node)$/'",
+		"build-browser-pkg:release": "TARGET='browser' pnpm run --sequential '/^build-(binding:wasi:release|node)$/'",
+		"# Scrips for docs #": "_",
+		"prepublishOnly": "napi pre-publish -t npm --no-gh-release ${NAPI_DRY_RUN:+--dry-run} ${NAPI_SKIP_OPTIONAL_PUBLISH:+--skip-optional-publish}",
+		"publint": "publint ."
+	},
+	dependencies: {
+		"@oxc-project/types": "catalog:",
+		"@rolldown/pluginutils": "catalog:"
+	},
+	devDependencies: {
+		"@emnapi/core": "catalog:",
+		"@emnapi/runtime": "catalog:",
+		"@napi-rs/cli": "catalog:",
+		"@napi-rs/wasm-runtime": "catalog:",
+		"@oxc-node/cli": "catalog:",
+		"@rolldown/notify": "0.2.0",
+		"cac": "catalog:",
+		"consola": "catalog:",
+		"emnapi": "catalog:",
+		"execa": "catalog:",
+		"fresh-import": "catalog:",
+		"glob": "catalog:",
+		"oxc-parser": "catalog:",
+		"pathe": "catalog:",
+		"remeda": "catalog:",
+		"rolldown": "workspace:*",
+		"rolldown-plugin-dts": "catalog:",
+		"rollup": "catalog:",
+		"signal-exit": "catalog:",
+		"source-map": "catalog:",
+		"typescript": "catalog:",
+		"valibot": "catalog:"
+	},
+	napi: {
+		"binaryName": "rolldown-binding",
+		"dtsHeader": "type MaybePromise<T> = T | Promise<T>\ntype Nullable<T> = T | null | undefined\ntype VoidNullable<T = void> = T | null | undefined | void\nexport type BindingStringOrRegex = string | RegExp\nexport type BindingResult<T> = { errors: BindingError[], isBindingErrors: boolean } | T\n\n",
+		"packageName": "@rolldown/binding",
+		"targets": [
+			"aarch64-apple-darwin",
+			"aarch64-linux-android",
+			"aarch64-pc-windows-msvc",
+			"aarch64-unknown-linux-gnu",
+			"aarch64-unknown-linux-musl",
+			"aarch64-unknown-linux-ohos",
+			"armv7-linux-androideabi",
+			"armv7-unknown-linux-gnueabihf",
+			"powerpc64le-unknown-linux-gnu",
+			"s390x-unknown-linux-gnu",
+			"wasm32-wasip1-threads",
+			"x86_64-apple-darwin",
+			"x86_64-pc-windows-msvc",
+			"x86_64-unknown-freebsd",
+			"x86_64-unknown-linux-gnu",
+			"x86_64-unknown-linux-musl"
+		],
+		"wasm": {
+			"initialMemory": 16384,
+			"browser": {
+				"fs": true,
+				"asyncInit": true,
+				"errorEvent": true
+			}
+		}
+	},
+	engines: { "node": "^20.19.0 || >=22.12.0" }
+};
+export { version as n, package_default as t };

@@ -1,0 +1,157 @@
+import { createRequire } from "node:module";
+//#region \0rolldown/runtime.js
+var __create = Object.create;
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __esmMin = (fn, res, err) => () => {
+	if (err) throw err[0];
+	try {
+		return fn && (res = fn(fn = 0)), res;
+	} catch (e) {
+		throw err = [e], e;
+	}
+};
+var __commonJSMin = (cb, mod) => () => (mod || (cb((mod = { exports: {} }).exports, mod, mod.exports), cb = null), mod.exports);
+var __exportAll = (all, no_symbols) => {
+	let target = {};
+	for (var name in all) __defProp(target, name, {
+		get: all[name],
+		enumerable: true
+	});
+	if (!no_symbols) __defProp(target, Symbol.toStringTag, { value: "Module" });
+	return target;
+};
+var __copyProps = (to, from, except, desc) => {
+	if (from && typeof from === "object" || typeof from === "function") for (var keys = __getOwnPropNames(from), i = 0, n = keys.length, key; i < n; i++) {
+		key = keys[i];
+		if (!__hasOwnProp.call(to, key) && key !== except) __defProp(to, key, {
+			get: ((k) => from[k]).bind(null, key),
+			enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable
+		});
+	}
+	return to;
+};
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(isNodeMode || !mod || !mod.__esModule || !__hasOwnProp.call(mod, "default") ? __defProp(target, "default", {
+	value: mod,
+	enumerable: true
+}) : target, mod));
+var __toCommonJS = (mod) => __hasOwnProp.call(mod, "module.exports") ? mod["module.exports"] : __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+var __require = /* #__PURE__ */ (() => createRequire(import.meta.url))();
+//#endregion
+//#region src-js/libs/apis.ts
+const CACHES = {
+	prettier: null,
+	sveltePlugin: null,
+	astroPlugin: null,
+	tailwindPlugin: null,
+	tailwindSorter: null,
+	oxfmtPlugin: null
+};
+async function loadCached(key, loader) {
+	CACHES[key] ??= await loader();
+	return CACHES[key];
+}
+async function loadPrettier() {
+	return loadCached("prettier", async () => {
+		const prettier = await import("./prettier-DJwvccwv.js");
+		const { formatOptionsHiddenDefaults } = prettier.__internal;
+		formatOptionsHiddenDefaults.parentParser = null;
+		return prettier;
+	});
+}
+/**
+* Format non-js file
+*
+* @returns Formatted code
+*/
+async function formatFile({ code, options }) {
+	const prettier = CACHES.prettier ?? await loadPrettier();
+	if ("_useSveltePlugin" in options) await setupSveltePlugin(options);
+	if ("_useAstroPlugin" in options) await setupAstroPlugin(options);
+	if ("_useTailwindPlugin" in options) await setupTailwindPlugin(options);
+	if ("_oxfmtPluginOptionsJson" in options) await setupOxfmtPlugin(options);
+	return prettier.format(code, options);
+}
+/**
+* Format a part of another file into a Prettier `Doc` JSON string,
+* which the Rust side converts into its IR, so the part is laid out at its place in the host (`printWidth`, indentation).
+*
+* Only for the languages without a Rust formatter (Svelte, Astro, Handlebars, MDX: `PrettierLanguage` on the Rust side),
+* when another file holds them:
+* - a Markdown code block (` ```svelte `, ` ```hbs `), Markdown in JS included
+* - a `<script type="text/x-handlebars-template">` in HTML / Vue, or a Vue block whose `lang` names one
+*
+* @returns `Doc` JSON string
+*/
+async function formatEmbeddedDoc({ code, options }) {
+	const prettier = CACHES.prettier ?? await loadPrettier();
+	if ("_useSveltePlugin" in options) await setupSveltePlugin(options);
+	if ("_useAstroPlugin" in options) await setupAstroPlugin(options);
+	if ("_useTailwindPlugin" in options) await setupTailwindPlugin(options);
+	options.parentParser = "OXFMT";
+	const doc = await prettier.__debug.printToDoc(code, options);
+	const symbolToNumber = /* @__PURE__ */ new Map();
+	let nextId = 1;
+	return JSON.stringify(doc, (_key, value) => {
+		if (typeof value === "symbol") {
+			if (!symbolToNumber.has(value)) symbolToNumber.set(value, nextId++);
+			return symbolToNumber.get(value);
+		}
+		if (value === -Infinity) return "__NEGATIVE_INFINITY__";
+		return value;
+	});
+}
+/**
+* Load Tailwind CSS plugin.
+* Option mapping (sortTailwindcss.xxx → tailwindXxx) is also done in Rust side.
+*/
+async function setupTailwindPlugin(options) {
+	CACHES.tailwindPlugin ??= await loadCached("tailwindPlugin", () => import("./dist-D5Lwa7G7.js"));
+	options.plugins ??= [];
+	options.plugins.push(CACHES.tailwindPlugin);
+}
+/**
+* Process Tailwind CSS classes found in JS/TS files in batch.
+* @param args - Object containing classes and options (filepath is in options.filepath)
+* @returns Array of sorted class strings (same order/length as input)
+*/
+async function sortTailwindClasses({ classes, options }) {
+	CACHES.tailwindSorter ??= await loadCached("tailwindSorter", () => import("./sorter-DO9SUfDD.js"));
+	const { createSorter } = CACHES.tailwindSorter;
+	return (await createSorter({
+		filepath: options.filepath,
+		stylesheetPath: options.tailwindStylesheet,
+		configPath: options.tailwindConfig,
+		preserveWhitespace: options.tailwindPreserveWhitespace,
+		preserveDuplicates: options.tailwindPreserveDuplicates
+	})).sortClassAttributes(classes);
+}
+/**
+* Load prettier-plugin-svelte to provide the `svelte` parser.
+*/
+async function setupSveltePlugin(options) {
+	CACHES.sveltePlugin ??= await loadCached("sveltePlugin", async () => await import("./plugin-BZfA2miV.js").then((m) => /* @__PURE__ */ __toESM(m.default, 1)));
+	options.plugins ??= [];
+	options.plugins.push(CACHES.sveltePlugin);
+}
+/**
+* Load prettier-plugin-astro to provide the `astro` parser.
+*/
+async function setupAstroPlugin(options) {
+	CACHES.astroPlugin ??= await loadCached("astroPlugin", async () => await import("./dist-CjydSBI3.js"));
+	options.plugins ??= [];
+	options.plugins.push(CACHES.astroPlugin);
+}
+/**
+* Load oxfmt plugin for js-in-xxx parsers.
+*/
+async function setupOxfmtPlugin(options) {
+	CACHES.oxfmtPlugin ??= await loadCached("oxfmtPlugin", async () => await import("./prettier-plugin-oxfmt-G_qhIqS-.js"));
+	options.plugins ??= [];
+	options.plugins.push(CACHES.oxfmtPlugin);
+}
+//#endregion
+export { __esmMin as a, __toCommonJS as c, __commonJSMin as i, __toESM as l, formatFile as n, __exportAll as o, sortTailwindClasses as r, __require as s, formatEmbeddedDoc as t };

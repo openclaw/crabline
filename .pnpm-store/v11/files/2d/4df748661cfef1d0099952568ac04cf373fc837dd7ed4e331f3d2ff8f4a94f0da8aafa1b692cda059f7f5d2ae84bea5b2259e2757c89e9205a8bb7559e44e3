@@ -1,0 +1,7428 @@
+import _objectWithoutProperties from "@babel/runtime/helpers/objectWithoutProperties";
+import _toPropertyKey from "@babel/runtime/helpers/toPropertyKey";
+import _objectSpread from "@babel/runtime/helpers/objectSpread2";
+import _defineProperty from "@babel/runtime/helpers/defineProperty";
+const _excluded = ["server", "limit", "since"];
+/*
+Copyright 2015-2023 The Matrix.org Foundation C.I.C.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+/**
+ * This is an internal module. See {@link MatrixClient} for the public class.
+ */
+
+import { SyncApi, SyncState } from "./sync.js";
+import { EventStatus, isValidStickyDuration, MatrixEvent, MatrixEventEvent } from "./models/event.js";
+import { StubStore } from "./store/stub.js";
+import { createNewMatrixCall, supportsMatrixCall } from "./webrtc/call.js";
+import { Filter } from "./filter.js";
+import { CallEventHandler } from "./webrtc/callEventHandler.js";
+import { GroupCallEventHandler } from "./webrtc/groupCallEventHandler.js";
+import * as utils from "./utils.js";
+import { deepCompare, noUnsafeEventProps, replaceParam, safeSet, sleep } from "./utils.js";
+import { Direction, EventTimeline } from "./models/event-timeline.js";
+import { PushProcessor } from "./pushprocessor.js";
+import { encodeUnpaddedBase64Url } from "./base64.js";
+import { TypedReEmitter } from "./ReEmitter.js";
+import { logger } from "./logger.js";
+import { SERVICE_TYPES } from "./service-types.js";
+import { ClientPrefix, IdentityPrefix, MatrixError, MatrixHttpApi, MediaPrefix, Method, retryNetworkOperation } from "./http-api/index.js";
+import { User, UserEvent } from "./models/user.js";
+import { getHttpUriForMxc } from "./content-repo.js";
+import { SearchResult } from "./models/search-result.js";
+import * as ContentHelpers from "./content-helpers.js";
+import { NotificationCountType } from "./models/room.js";
+import { RoomMemberEvent } from "./models/room-member.js";
+import { RoomStateEvent } from "./models/room-state.js";
+import { isSendDelayedEventRequestOpts, UpdateDelayedEventAction } from "./@types/requests.js";
+import { EventType, LOCAL_NOTIFICATION_SETTINGS_PREFIX, MSC3912_RELATION_BASED_REDACTIONS_PROP, MsgType, PUSHER_ENABLED, RelationType, RoomCreateTypeField, RoomType, UNSTABLE_MSC3088_ENABLED, UNSTABLE_MSC3088_PURPOSE, UNSTABLE_MSC3089_TREE_SUBTYPE } from "./@types/event.js";
+import { GuestAccess, HistoryVisibility, Preset } from "./@types/partials.js";
+import { eventMapperFor } from "./event-mapper.js";
+import { secureRandomString } from "./randomstring.js";
+import { DEFAULT_TREE_POWER_LEVELS_TEMPLATE, MSC3089TreeSpace } from "./models/MSC3089TreeSpace.js";
+import { SearchOrderBy } from "./@types/search.js";
+import { PushRuleActionName, PushRuleKind } from "./@types/PushRules.js";
+import { GroupCall } from "./webrtc/groupCall.js";
+import { MediaHandler } from "./webrtc/mediaHandler.js";
+import { TypedEventEmitter } from "./models/typed-event-emitter.js";
+import { MAIN_ROOM_TIMELINE, ReceiptType } from "./@types/read_receipts.js";
+import { SlidingSyncSdk } from "./sliding-sync-sdk.js";
+import { determineFeatureSupport, FeatureSupport, Thread, THREAD_RELATION_TYPE, ThreadFilterType, threadFilterTypeToFilter } from "./models/thread.js";
+import { M_BEACON_INFO } from "./@types/beacon.js";
+import { NamespacedValue, UnstableValue } from "./NamespacedValue.js";
+import { ToDeviceMessageQueue } from "./ToDeviceMessageQueue.js";
+import { StickyEventSendQueue } from "./StickyEventSendQueue.js";
+import { IgnoredInvites } from "./models/invites-ignorer.js";
+import { buildFeatureSupportMap, Feature, ServerSupport } from "./feature.js";
+import { RUST_SDK_STORE_PREFIX } from "./rust-crypto/constants.js";
+import { CryptoEvent } from "./crypto-api/index.js";
+import { ServerSideSecretStorageImpl } from "./secret-storage.js";
+import { MatrixRTCSessionManager } from "./matrixrtc/MatrixRTCSessionManager.js";
+import { getRelationsThreadFilter } from "./thread-utils.js";
+import { KnownMembership } from "./@types/membership.js";
+import { ServerCapabilities } from "./serverCapabilities.js";
+import { sha256 } from "./digest.js";
+import { OAuth2Error, isValidAuthMetadata } from "./oauth/index.js";
+import { ClientStoppedError, TimeoutError, UnsupportedDelayedEventsEndpointError, UnsupportedStickyEventsEndpointError } from "./errors.js";
+import { RTC_NOTIFICATION_MAX_LIFETIME_MS } from "./matrixrtc/types.js";
+import { RetentionPolicyService } from "./retentionPolicy.js";
+import { fetchRoomSummary } from "./room-summary-api.js";
+import { createRtcTransportsCachedValue } from "./rtcTransportsCachedValue.js";
+import { createWellKnownCachedValue } from "./wellKnownCachedValue.js";
+const SCROLLBACK_DELAY_MS = 3000;
+const TURN_CHECK_INTERVAL = 10 * 60 * 1000; // poll for turn credentials every 10 minutes
+
+export let PendingEventOrdering = /*#__PURE__*/function (PendingEventOrdering) {
+  PendingEventOrdering["Chronological"] = "chronological";
+  PendingEventOrdering["Detached"] = "detached";
+  return PendingEventOrdering;
+}({});
+export const GET_LOGIN_TOKEN_CAPABILITY = new NamespacedValue("m.get_login_token", "org.matrix.msc3882.get_login_token");
+export const UNSTABLE_MSC2666_SHARED_ROOMS = "uk.half-shot.msc2666";
+export const UNSTABLE_MSC2666_MUTUAL_ROOMS = "uk.half-shot.msc2666.mutual_rooms";
+export const UNSTABLE_MSC2666_QUERY_MUTUAL_ROOMS = "uk.half-shot.msc2666.query_mutual_rooms";
+export const STABLE_MSC2666_QUERY_MUTUAL_ROOMS = "uk.half-shot.msc2666.query_mutual_rooms.stable";
+export const UNSTABLE_MSC4140_DELAYED_EVENTS = "org.matrix.msc4140";
+export const UNSTABLE_MSC4354_STICKY_EVENTS = "org.matrix.msc4354";
+// A query parameter of the regular send endpoints, but a body field of the MSC4140 delayed event endpoint
+const UNSTABLE_MSC4354_STICKY_DURATION = "org.matrix.msc4354.sticky_duration_ms";
+export const UNSTABLE_MSC4133_EXTENDED_PROFILES = "uk.tcpip.msc4133";
+export const STABLE_MSC4133_EXTENDED_PROFILES = "uk.tcpip.msc4133.stable";
+
+// re-export for backwards compatibility
+
+// Re-export for backwards compatibility
+
+// Re-export for backwards compatibility
+
+// We're using this constant for methods overloading and inspect whether a variable
+// contains an eventId or not. This was required to ensure backwards compatibility
+// of methods for threads
+// Probably not the most graceful solution but does a good enough job for now
+const EVENT_ID_PREFIX = "$";
+export let ClientEvent = /*#__PURE__*/function (ClientEvent) {
+  /**
+   * Fires whenever the SDK's syncing state is updated. The state can be one of:
+   * <ul>
+   *
+   * <li>PREPARED: The client has synced with the server at least once and is
+   * ready for methods to be called on it. This will be immediately followed by
+   * a state of SYNCING. <i>This is the equivalent of "syncComplete" in the
+   * previous API.</i></li>
+   *
+   * <li>CATCHUP: The client has detected the connection to the server might be
+   * available again and will now try to do a sync again. As this sync might take
+   * a long time (depending how long ago was last synced, and general server
+   * performance) the client is put in this mode so the UI can reflect trying
+   * to catch up with the server after losing connection.</li>
+   *
+   * <li>SYNCING : The client is currently polling for new events from the server.
+   * This will be called <i>after</i> processing latest events from a sync.</li>
+   *
+   * <li>ERROR : The client has had a problem syncing with the server. If this is
+   * called <i>before</i> PREPARED then there was a problem performing the initial
+   * sync. If this is called <i>after</i> PREPARED then there was a problem polling
+   * the server for updates. This may be called multiple times even if the state is
+   * already ERROR. <i>This is the equivalent of "syncError" in the previous
+   * API.</i></li>
+   *
+   * <li>RECONNECTING: The sync connection has dropped, but not (yet) in a way that
+   * should be considered erroneous.
+   * </li>
+   *
+   * <li>STOPPED: The client has stopped syncing with server due to stopClient
+   * being called.
+   * </li>
+   * </ul>
+   * State transition diagram:
+   * ```
+   *                                          +---->STOPPED
+   *                                          |
+   *              +----->PREPARED -------> SYNCING <--+
+   *              |                        ^  |  ^    |
+   *              |      CATCHUP ----------+  |  |    |
+   *              |        ^                  V  |    |
+   *   null ------+        |  +------- RECONNECTING   |
+   *              |        V  V                       |
+   *              +------->ERROR ---------------------+
+   *
+   * NB: 'null' will never be emitted by this event.
+   *
+   * ```
+   * Transitions:
+   * <ul>
+   *
+   * <li>`null -> PREPARED` : Occurs when the initial sync is completed
+   * first time. This involves setting up filters and obtaining push rules.
+   *
+   * <li>`null -> ERROR` : Occurs when the initial sync failed first time.
+   *
+   * <li>`ERROR -> PREPARED` : Occurs when the initial sync succeeds
+   * after previously failing.
+   *
+   * <li>`PREPARED -> SYNCING` : Occurs immediately after transitioning
+   * to PREPARED. Starts listening for live updates rather than catching up.
+   *
+   * <li>`SYNCING -> RECONNECTING` : Occurs when the live update fails.
+   *
+   * <li>`RECONNECTING -> RECONNECTING` : Can occur if the update calls
+   * continue to fail, but the keepalive calls (to /versions) succeed.
+   *
+   * <li>`RECONNECTING -> ERROR` : Occurs when the keepalive call also fails
+   *
+   * <li>`ERROR -> SYNCING` : Occurs when the client has performed a
+   * live update after having previously failed.
+   *
+   * <li>`ERROR -> ERROR` : Occurs when the client has failed to keepalive
+   * for a second time or more.</li>
+   *
+   * <li>`SYNCING -> SYNCING` : Occurs when the client has performed a live
+   * update. This is called <i>after</i> processing.</li>
+   *
+   * <li>`* -> STOPPED` : Occurs once the client has stopped syncing or
+   * trying to sync after stopClient has been called.</li>
+   * </ul>
+   *
+   * The payloads consits of the following 3 parameters:
+   *
+   * - state - An enum representing the syncing state. One of "PREPARED",
+   * "SYNCING", "ERROR", "STOPPED".
+   *
+   * - prevState - An enum representing the previous syncing state.
+   * One of "PREPARED", "SYNCING", "ERROR", "STOPPED" <b>or null</b>.
+   *
+   * - data - Data about this transition.
+   *
+   * @example
+   * ```
+   * matrixClient.on("sync", function(state, prevState, data) {
+   *   switch (state) {
+   *     case "ERROR":
+   *       // update UI to say "Connection Lost"
+   *       break;
+   *     case "SYNCING":
+   *       // update UI to remove any "Connection Lost" message
+   *       break;
+   *     case "PREPARED":
+   *       // the client instance is ready to be queried.
+   *       var rooms = matrixClient.getRooms();
+   *       break;
+   *   }
+   * });
+   * ```
+   */
+  ClientEvent["Sync"] = "sync";
+  /**
+   * Fires whenever the SDK receives a new event.
+   * <p>
+   * This is only fired for live events received via /sync - it is not fired for
+   * events received over context, search, or pagination APIs.
+   *
+   * The payload is the matrix event which caused this event to fire.
+   * @example
+   * ```
+   * matrixClient.on("event", function(event){
+   *   var sender = event.getSender();
+   * });
+   * ```
+   */
+  ClientEvent["Event"] = "event";
+  /** @deprecated Use {@link ReceivedToDeviceMessage}.
+   * Fires whenever the SDK receives a new to-device event.
+   * The payload is the matrix event ({@link MatrixEvent}) which caused this event to fire.
+   * @example
+   * ```
+   * matrixClient.on("toDeviceEvent", function(event){
+   *   var sender = event.getSender();
+   * });
+   * ```
+   */
+  ClientEvent["ToDeviceEvent"] = "toDeviceEvent";
+  /**
+   * Fires whenever the SDK receives a new (potentially decrypted) to-device message.
+   * The payload is the to-device message and the encryption info for that message ({@link ReceivedToDeviceMessage}).
+   * @example
+   * ```
+   * matrixClient.on("receivedToDeviceMessage", function(payload){
+   *   const { message, encryptionInfo } = payload;
+   *   var claimed_sender = encryptionInfo ? encryptionInfo.sender : message.sender;
+   *   var isVerified = encryptionInfo ? encryptionInfo.verified : false;
+   *   var type = message.type;
+   * });
+   */
+  ClientEvent["ReceivedToDeviceMessage"] = "receivedToDeviceMessage";
+  /**
+   * Fires whenever new user-scoped account_data is added.
+   * The payload is a pair of event ({@link MatrixEvent}) describing the account_data just added, and the previous event, if known:
+   *  - event: The event describing the account_data just added
+   *  - oldEvent: The previous account data, if known.
+   * @example
+   * ```
+   * matrixClient.on("accountData", function(event, oldEvent){
+   *   myAccountData[event.type] = event.content;
+   * });
+   * ```
+   */
+  ClientEvent["AccountData"] = "accountData";
+  /**
+   * Fires whenever a new Room is added. This will fire when you are invited to a
+   * room, as well as when you join a room. <strong>This event is experimental and
+   * may change.</strong>
+   *
+   * The payload is the newly created room, fully populated.
+   * @example
+   * ```
+   * matrixClient.on("Room", function(room){
+   *   var roomId = room.roomId;
+   * });
+   * ```
+   */
+  ClientEvent["Room"] = "Room";
+  /**
+   * Fires whenever a Room is removed. This will fire when you forget a room.
+   * <strong>This event is experimental and may change.</strong>
+   * The payload is the roomId of the deleted room.
+   * @example
+   * ```
+   * matrixClient.on("deleteRoom", function(roomId){
+   *   // update UI from getRooms()
+   * });
+   * ```
+   */
+  ClientEvent["DeleteRoom"] = "deleteRoom";
+  ClientEvent["SyncUnexpectedError"] = "sync.unexpectedError";
+  /**
+   * Fires when the client .well-known info is fetched.
+   * The payload is the JSON object (see {@link IClientWellKnown}) returned by the server
+   */
+  ClientEvent["ClientWellKnown"] = "WellKnown.client";
+  ClientEvent["ReceivedVoipEvent"] = "received_voip_event";
+  ClientEvent["TurnServers"] = "turnServers";
+  ClientEvent["TurnServersError"] = "turnServers.error";
+  ClientEvent["UserProfileUpdate"] = "userProfileUpdate";
+  ClientEvent["RtcTransportsUpdated"] = "rtcTransportsUpdated";
+  return ClientEvent;
+}({});
+
+/** Options for sending an event. */
+
+/** Options for scheduling a delayed event. */
+
+const SSO_ACTION_PARAM = new UnstableValue("action", "org.matrix.msc3824.action");
+
+/**
+ * Represents a Matrix Client. Only directly construct this if you want to use
+ * custom modules. Normally, {@link createClient} should be used
+ * as it specifies 'sensible' defaults for these modules.
+ */
+export class MatrixClient extends TypedEventEmitter {
+  constructor(opts) {
+    super();
+
+    // If a custom logger is provided, use it. Otherwise, default to the global
+    // one in logger.ts.
+    _defineProperty(this, "logger", void 0);
+    _defineProperty(this, "reEmitter", new TypedReEmitter(this));
+    _defineProperty(this, "olmVersion", null);
+    // populated after initLegacyCrypto
+    _defineProperty(this, "usingExternalCrypto", false);
+    _defineProperty(this, "_store", void 0);
+    _defineProperty(this, "deviceId", void 0);
+    _defineProperty(this, "credentials", void 0);
+    /**
+     * Encryption key used for encrypting sensitive data (such as e2ee keys) in storage.
+     *
+     * As supplied in the constructor via {@link IMatrixClientCreateOpts#pickleKey}.
+     * Used for migration from the legacy crypto to the rust crypto
+     */
+    _defineProperty(this, "legacyPickleKey", void 0);
+    _defineProperty(this, "scheduler", void 0);
+    _defineProperty(this, "clientRunning", false);
+    _defineProperty(this, "timelineSupport", false);
+    _defineProperty(this, "urlPreviewCache", {});
+    _defineProperty(this, "identityServer", void 0);
+    _defineProperty(this, "http", void 0);
+    // XXX: Intended private, used in code.
+    _defineProperty(this, "cryptoBackend", void 0);
+    // one of crypto or rustCrypto
+    /**
+     * Support MSC4362: Simplified Encrypted State Events.
+     *
+     * The client must be recreated for changes to this setting to take effect
+     * reliably.
+     *
+     * When this setting is true, if we find a state event that is encrypted
+     * (within a room that supports encrypted state), we will attempt to decrypt
+     * it as specified in MSC4362. If the user was in the room at the time an
+     * encrypted state event was received (meaning we have the key), even if
+     * this setting was set to false at the time it was received, recreating the
+     * client with this setting set to true will allow decrypting that event.
+     *
+     * When this setting is false, any state event that is encrypted will not be
+     * decrypted, meaning it will have no effect. This matched the behaviour of
+     * a client that does not support MSC4362.
+     */
+    _defineProperty(this, "enableEncryptedStateEvents", void 0);
+    _defineProperty(this, "cryptoCallbacks", void 0);
+    // XXX: Intended private, used in code.
+    _defineProperty(this, "callEventHandler", void 0);
+    // XXX: Intended private, used in code.
+    _defineProperty(this, "groupCallEventHandler", void 0);
+    _defineProperty(this, "supportsCallTransfer", false);
+    // XXX: Intended private, used in code.
+    _defineProperty(this, "forceTURN", false);
+    // XXX: Intended private, used in code.
+    _defineProperty(this, "iceCandidatePoolSize", 0);
+    // XXX: Intended private, used in code.
+    _defineProperty(this, "idBaseUrl", void 0);
+    _defineProperty(this, "baseUrl", void 0);
+    _defineProperty(this, "isVoipWithNoMediaAllowed", void 0);
+    _defineProperty(this, "disableVoip", void 0);
+    _defineProperty(this, "useLivekitForGroupCalls", void 0);
+    // Note: these are all `protected` to let downstream consumers make mistakes if they want to.
+    // We don't technically support this usage, but have reasons to do this.
+    _defineProperty(this, "canSupportVoip", false);
+    _defineProperty(this, "peekSync", null);
+    _defineProperty(this, "isGuestAccount", false);
+    _defineProperty(this, "ongoingScrollbacks", {});
+    _defineProperty(this, "notifTimelineSet", null);
+    _defineProperty(this, "stickyEventSendQueue", new StickyEventSendQueue());
+    /**
+     * Legacy crypto store used for migration from the legacy crypto to the rust crypto
+     * @private
+     */
+    _defineProperty(this, "legacyCryptoStore", void 0);
+    _defineProperty(this, "verificationMethods", void 0);
+    _defineProperty(this, "fallbackICEServerAllowed", false);
+    _defineProperty(this, "syncApi", void 0);
+    _defineProperty(this, "roomNameGenerator", void 0);
+    _defineProperty(this, "pushRules", void 0);
+    _defineProperty(this, "syncLeftRoomsPromise", void 0);
+    _defineProperty(this, "syncedLeftRooms", false);
+    _defineProperty(this, "clientOpts", void 0);
+    _defineProperty(this, "canResetTimelineCallback", void 0);
+    // Set once the server has answered M_UNRECOGNIZED to the MSC4140 delayed event endpoint
+    _defineProperty(this, "useDelayedEventEndpointFallback", false);
+    _defineProperty(this, "canSupport", new Map());
+    // The pushprocessor caches useful things, so keep one and re-use it
+    _defineProperty(this, "pushProcessor", new PushProcessor(this));
+    // Promise to a response of the server's /versions response
+    // TODO: This should expire: https://github.com/matrix-org/matrix-js-sdk/issues/1020
+    _defineProperty(this, "serverVersionsPromise", void 0);
+    _defineProperty(this, "turnServers", []);
+    _defineProperty(this, "turnServersExpiry", 0);
+    _defineProperty(this, "checkTurnServersIntervalID", void 0);
+    _defineProperty(this, "txnCtr", 0);
+    _defineProperty(this, "mediaHandler", new MediaHandler(this));
+    _defineProperty(this, "sessionId", void 0);
+    /** IDs of events which are currently being encrypted.
+     *
+     * This is part of the cancellation mechanism: if the event is no longer listed here when encryption completes,
+     * that tells us that it has been cancelled, and we should not send it.
+     */
+    _defineProperty(this, "eventsBeingEncrypted", new Set());
+    _defineProperty(this, "useE2eForGroupCall", true);
+    _defineProperty(this, "toDeviceMessageQueue", void 0);
+    _defineProperty(this, "livekitServiceURL", void 0);
+    _defineProperty(this, "_secretStorage", void 0);
+    // A manager for determining which invites should be ignored.
+    _defineProperty(this, "ignoredInvites", void 0);
+    _defineProperty(this, "matrixRTC", void 0);
+    _defineProperty(this, "serverCapabilitiesService", void 0);
+    _defineProperty(this, "retentionPolicyService", void 0);
+    _defineProperty(this, "_unstable_shouldApplyMessageRetention", void 0);
+    _defineProperty(this, "cachedRtcTransports", void 0);
+    _defineProperty(this, "cachedWellKnown", void 0);
+    _defineProperty(this, "startCallEventHandler", () => {
+      if (this.isInitialSyncComplete()) {
+        if (supportsMatrixCall()) {
+          this.callEventHandler.start();
+          void this.groupCallEventHandler.start();
+        }
+        this.off(ClientEvent.Sync, this.startCallEventHandler);
+      }
+    });
+    _defineProperty(this, "startMatrixRTC", () => {
+      if (this.isInitialSyncComplete()) {
+        this.matrixRTC.start();
+        this.off(ClientEvent.Sync, this.startMatrixRTC);
+      }
+    });
+    /**
+     * Once the client has been initialised, we want to clear notifications we
+     * know for a fact should be here.
+     * This issue should also be addressed on synapse's side and is tracked as part
+     * of https://github.com/matrix-org/synapse/issues/14837
+     *
+     * We consider a room or a thread as fully read if the current user has sent
+     * the last event in the live timeline of that context and if the read receipt
+     * we have on record matches.
+     */
+    _defineProperty(this, "fixupRoomNotifications", () => {
+      if (this.isInitialSyncComplete()) {
+        const unreadRooms = (this.getRooms() ?? []).filter(room => {
+          return room.getUnreadNotificationCount(NotificationCountType.Total) > 0;
+        });
+        for (const room of unreadRooms) {
+          const currentUserId = this.getSafeUserId();
+          room.fixupNotifications(currentUserId);
+        }
+        this.off(ClientEvent.Sync, this.fixupRoomNotifications);
+      }
+    });
+    /** @deprecated Present only to assist fully dropping support for {@link SendDelayedEventRequestOpts} */
+    _defineProperty(this, "isDelayMsOrOpts", opt => {
+      return typeof opt === "number" || !!opt && isSendDelayedEventRequestOpts(opt);
+    });
+    /** @deprecated Present only to assist fully dropping support for {@link SendDelayedEventRequestOpts} */
+    _defineProperty(this, "getDelayMsFromArg", delayMsOrOpts => {
+      return typeof delayMsOrOpts === "number" ? delayMsOrOpts : this.getDelayMsFromOpts(delayMsOrOpts);
+    });
+    this.logger = opts.logger ?? logger;
+    opts.baseUrl = utils.ensureNoTrailingSlash(opts.baseUrl);
+    opts.idBaseUrl = utils.ensureNoTrailingSlash(opts.idBaseUrl);
+    this.baseUrl = opts.baseUrl;
+    this.idBaseUrl = opts.idBaseUrl;
+    this.identityServer = opts.identityServer;
+    this.usingExternalCrypto = opts.usingExternalCrypto ?? false;
+    this.store = opts.store || new StubStore();
+    this.deviceId = opts.deviceId || null;
+    this.sessionId = secureRandomString(10);
+    const userId = opts.userId || null;
+    this.credentials = {
+      userId
+    };
+    this.http = new MatrixHttpApi(this, {
+      fetchFn: opts.fetchFn,
+      baseUrl: opts.baseUrl,
+      idBaseUrl: opts.idBaseUrl,
+      accessToken: opts.accessToken,
+      refreshToken: opts.refreshToken,
+      onTokenRefresh: opts.onTokenRefresh,
+      oauth2ClientConfig: opts.oauthClientId ? {
+        clientId: opts.oauthClientId,
+        deviceId: this.deviceId ?? undefined
+      } : undefined,
+      authMetadataCallback: this.getAuthMetadata.bind(this),
+      prefix: ClientPrefix.V3,
+      onlyData: true,
+      extraParams: opts.queryParams,
+      localTimeoutMs: opts.localTimeoutMs,
+      useAuthorizationHeader: opts.useAuthorizationHeader,
+      logger: this.logger
+    });
+    if (opts.pickleKey) {
+      this.legacyPickleKey = opts.pickleKey;
+    }
+    this.useLivekitForGroupCalls = Boolean(opts.useLivekitForGroupCalls);
+    this.scheduler = opts.scheduler;
+    if (this.scheduler) {
+      this.scheduler.setProcessFunction(async eventToSend => {
+        const room = this.getRoom(eventToSend.getRoomId());
+        if (eventToSend.status !== EventStatus.SENDING) {
+          this.updatePendingEventStatus(room, eventToSend, EventStatus.SENDING);
+        }
+        const res = await this.sendEventHttpRequest(eventToSend);
+        if (room) {
+          // ensure we update pending event before the next scheduler run so that any listeners to event id
+          // updates on the synchronous event emitter get a chance to run first.
+          room.updatePendingEvent(eventToSend, EventStatus.SENT, res.event_id);
+        }
+        return res;
+      });
+    }
+    this.disableVoip = opts.disableVoip ?? false;
+    if (!this.disableVoip && supportsMatrixCall()) {
+      this.callEventHandler = new CallEventHandler(this);
+      this.groupCallEventHandler = new GroupCallEventHandler(this);
+      this.canSupportVoip = true;
+      // Start listening for calls after the initial sync is done
+      // We do not need to backfill the call event buffer
+      // with encrypted events that might never get decrypted
+      this.on(ClientEvent.Sync, this.startCallEventHandler);
+    }
+
+    // NB. We initialise MatrixRTC whether we have call support or not: this is just
+    // the underlying session management and doesn't use any actual media capabilities
+    this.matrixRTC = new MatrixRTCSessionManager(this.logger, this);
+    this.serverCapabilitiesService = new ServerCapabilities(this.logger, this.http);
+    this.retentionPolicyService = new RetentionPolicyService(this.logger, this.http);
+    this._unstable_shouldApplyMessageRetention = opts.unstableMSC1763Retention ?? false;
+    this.on(ClientEvent.Sync, this.fixupRoomNotifications);
+    this.timelineSupport = Boolean(opts.timelineSupport);
+    this.legacyCryptoStore = opts.cryptoStore;
+    this.verificationMethods = opts.verificationMethods;
+    this.cryptoCallbacks = opts.cryptoCallbacks || {};
+    this.enableEncryptedStateEvents = opts.enableEncryptedStateEvents ?? false;
+    this.forceTURN = opts.forceTURN || false;
+    this.iceCandidatePoolSize = opts.iceCandidatePoolSize === undefined ? 0 : opts.iceCandidatePoolSize;
+    this.supportsCallTransfer = opts.supportsCallTransfer || false;
+    this.fallbackICEServerAllowed = opts.fallbackICEServerAllowed || false;
+    this.isVoipWithNoMediaAllowed = opts.isVoipWithNoMediaAllowed || false;
+    if (opts.useE2eForGroupCall !== undefined) this.useE2eForGroupCall = opts.useE2eForGroupCall;
+    this.livekitServiceURL = opts.livekitServiceURL;
+    this.roomNameGenerator = opts.roomNameGenerator;
+    this.toDeviceMessageQueue = new ToDeviceMessageQueue(this, this.logger);
+
+    // The SDK doesn't really provide a clean way for events to recalculate the push
+    // actions for themselves, so we have to kinda help them out when they are encrypted.
+    // We do this so that push rules are correctly executed on events in their decrypted
+    // state, such as highlights when the user's name is mentioned.
+    this.on(MatrixEventEvent.Decrypted, event => {
+      fixNotificationCountOnDecryption(this, event);
+    });
+    this.ignoredInvites = new IgnoredInvites(this);
+    this._secretStorage = new ServerSideSecretStorageImpl(this, opts.cryptoCallbacks ?? {});
+
+    // having lots of event listeners is not unusual. 0 means "unlimited".
+    this.setMaxListeners(0);
+    this.cachedRtcTransports = createRtcTransportsCachedValue(this, this.logger);
+    this.cachedWellKnown = createWellKnownCachedValue(this, this.logger);
+  }
+  set store(newStore) {
+    this._store = newStore;
+    this._store.setUserCreator(userId => User.createUser(userId, this));
+  }
+  get store() {
+    return this._store;
+  }
+
+  /**
+   * High level helper method to begin syncing and poll for new events. To listen for these
+   * events, add a listener for {@link ClientEvent.Event}
+   * via {@link MatrixClient#on}. Alternatively, listen for specific
+   * state change events.
+   * @param opts - Options to apply when syncing.
+   */
+  async startClient(opts) {
+    if (this.clientRunning) {
+      // client is already running.
+      return;
+    }
+    this.clientRunning = true;
+    this.on(ClientEvent.Sync, this.startMatrixRTC);
+
+    // Create our own user object artificially (instead of waiting for sync)
+    // so it's always available, even if the user is not in any rooms etc.
+    const userId = this.getUserId();
+    if (userId) {
+      this.store.storeUser(new User(userId));
+    }
+
+    // periodically poll for turn servers if we support voip
+    if (this.supportsVoip()) {
+      this.checkTurnServersIntervalID = setInterval(() => {
+        void this.checkTurnServers();
+      }, TURN_CHECK_INTERVAL);
+      void this.checkTurnServers();
+    }
+    if (this.syncApi) {
+      // This shouldn't happen since we thought the client was not running
+      this.logger.error("Still have sync object whilst not running: stopping old one");
+      this.syncApi.stop();
+    }
+    try {
+      await this.getVersions();
+
+      // This should be done with `canSupport`
+      // TODO: https://github.com/vector-im/element-web/issues/23643
+      const {
+        threads,
+        list,
+        fwdPagination
+      } = await this.doesServerSupportThread();
+      Thread.setServerSideSupport(threads);
+      Thread.setServerSideListSupport(list);
+      Thread.setServerSideFwdPaginationSupport(fwdPagination);
+    } catch (e) {
+      this.logger.error("Can't fetch server versions, continuing to initialise sync, this will be retried later", e);
+    }
+    this.clientOpts = opts ?? {};
+    if (this.clientOpts.slidingSync) {
+      this.syncApi = new SlidingSyncSdk(this.clientOpts.slidingSync, this, this.clientOpts, this.buildSyncApiOptions());
+    } else {
+      this.syncApi = new SyncApi(this, this.clientOpts, this.buildSyncApiOptions());
+    }
+    this.syncApi.sync().catch(e => this.logger.info("Sync startup aborted with an error:", e));
+
+    // Only poll the client well-known when a poll period was configured: leaving
+    // `clientWellKnownPollPeriod` undefined disables the lookups entirely.
+    if (this.clientOpts.clientWellKnownPollPeriod !== undefined) {
+      this.cachedWellKnown.start(1000 * this.clientOpts.clientWellKnownPollPeriod);
+    }
+    this.toDeviceMessageQueue.start();
+    this.serverCapabilitiesService.start();
+    if (this._unstable_shouldApplyMessageRetention) {
+      this.retentionPolicyService?.start();
+    }
+    this.cachedRtcTransports.start();
+  }
+
+  /**
+   * Construct a SyncApiOptions for this client, suitable for passing into the SyncApi constructor
+   */
+  buildSyncApiOptions() {
+    return {
+      cryptoCallbacks: this.cryptoBackend,
+      canResetEntireTimeline: roomId => {
+        if (!this.canResetTimelineCallback) {
+          return false;
+        }
+        return this.canResetTimelineCallback(roomId);
+      },
+      logger: this.logger.getChild("sync")
+    };
+  }
+
+  /**
+   * High level helper method to stop the client from polling and allow a
+   * clean shutdown.
+   */
+  stopClient() {
+    this.cryptoBackend?.stop(); // crypto might have been initialised even if the client wasn't fully started
+
+    this.off(ClientEvent.Sync, this.startMatrixRTC);
+    if (!this.clientRunning) return; // already stopped
+
+    this.logger.debug("stopping MatrixClient");
+    this.clientRunning = false;
+    this.syncApi?.stop();
+    this.syncApi = undefined;
+    this.peekSync?.stopPeeking();
+    this.callEventHandler?.stop();
+    this.groupCallEventHandler?.stop();
+    this.callEventHandler = undefined;
+    this.groupCallEventHandler = undefined;
+    globalThis.clearInterval(this.checkTurnServersIntervalID);
+    this.checkTurnServersIntervalID = undefined;
+    this.toDeviceMessageQueue.stop();
+    this.matrixRTC.stop();
+    this.serverCapabilitiesService.stop();
+    this.retentionPolicyService?.stop();
+    this.cachedRtcTransports.stop();
+    this.cachedWellKnown.stop();
+  }
+
+  /**
+   * Clear any data out of the persistent stores used by the client.
+   *
+   * @param args.cryptoDatabasePrefix - The database name to use for indexeddb, defaults to 'matrix-js-sdk'.
+   * @returns Promise which resolves when the stores have been cleared.
+   */
+  clearStores(args = {}) {
+    if (this.clientRunning) {
+      throw new Error("Cannot clear stores while client is running");
+    }
+    const promises = [];
+    promises.push(this.store.deleteAllData());
+    if (this.legacyCryptoStore) {
+      promises.push(this.legacyCryptoStore.deleteAllData());
+    }
+
+    // delete the stores used by the rust matrix-sdk-crypto, in case they were used
+    const deleteRustSdkStore = async () => {
+      let indexedDB;
+      try {
+        indexedDB = globalThis.indexedDB;
+        if (!indexedDB) return; // No indexedDB support
+      } catch {
+        // No indexedDB support
+        return;
+      }
+      for (const dbname of [`${args.cryptoDatabasePrefix ?? RUST_SDK_STORE_PREFIX}::matrix-sdk-crypto`, `${args.cryptoDatabasePrefix ?? RUST_SDK_STORE_PREFIX}::matrix-sdk-crypto-meta`]) {
+        const prom = new Promise((resolve, reject) => {
+          this.logger.info(`Removing IndexedDB instance ${dbname}`);
+          const req = indexedDB.deleteDatabase(dbname);
+          req.onsuccess = _ => {
+            this.logger.info(`Removed IndexedDB instance ${dbname}`);
+            resolve(0);
+          };
+          req.onerror = e => {
+            // In private browsing, Firefox has a globalThis.indexedDB, but attempts to delete an indexeddb
+            // (even a non-existent one) fail with "DOMException: A mutation operation was attempted on a
+            // database that did not allow mutations."
+            //
+            // it seems like the only thing we can really do is ignore the error.
+            this.logger.warn(`Failed to remove IndexedDB instance ${dbname}:`, e);
+            resolve(0);
+          };
+          req.onblocked = e => {
+            this.logger.info(`cannot yet remove IndexedDB instance ${dbname}`);
+          };
+        });
+        await prom;
+      }
+    };
+    promises.push(deleteRustSdkStore());
+    return Promise.all(promises).then(); // .then to fix types
+  }
+
+  /**
+   * Get the user-id of the logged-in user
+   *
+   * @returns MXID for the logged-in user, or null if not logged in
+   */
+  getUserId() {
+    return this.credentials?.userId ?? null;
+  }
+
+  /**
+   * Get the user-id of the logged-in user
+   *
+   * @returns MXID for the logged-in user
+   * @throws Error if not logged in
+   */
+  getSafeUserId() {
+    const userId = this.getUserId();
+    if (!userId) {
+      throw new Error("Expected logged in user but found none.");
+    }
+    return userId;
+  }
+
+  /**
+   * Get the domain for this client's MXID
+   * @returns Domain of this MXID
+   */
+  getDomain() {
+    if (this.credentials?.userId) {
+      return utils.getServerNameFromUserId(this.credentials.userId);
+    }
+    return null;
+  }
+
+  /**
+   * Get the local part of the current user ID e.g. "foo" in "\@foo:bar".
+   * @returns The user ID localpart or null.
+   */
+  getUserIdLocalpart() {
+    return this.credentials?.userId?.split(":")[0].substring(1) ?? null;
+  }
+
+  /**
+   * Get the device ID of this client
+   * @returns device ID
+   */
+  getDeviceId() {
+    return this.deviceId;
+  }
+
+  /**
+   * Get the session ID of this client
+   * @returns session ID
+   */
+  getSessionId() {
+    return this.sessionId;
+  }
+
+  /**
+   * Check if the runtime environment supports VoIP calling.
+   * @returns True if VoIP is supported.
+   */
+  supportsVoip() {
+    return !this.disableVoip && this.canSupportVoip;
+  }
+
+  /**
+   * @returns
+   */
+  getMediaHandler() {
+    return this.mediaHandler;
+  }
+
+  /**
+   * Set whether VoIP calls are forced to use only TURN
+   * candidates. This is the same as the forceTURN option
+   * when creating the client.
+   * @param force - True to force use of TURN servers
+   */
+  setForceTURN(force) {
+    this.forceTURN = force;
+  }
+
+  /**
+   * Set whether to advertise transfer support to other parties on Matrix calls.
+   * @param support - True to advertise the 'm.call.transferee' capability
+   */
+  setSupportsCallTransfer(support) {
+    this.supportsCallTransfer = support;
+  }
+
+  /**
+   * Returns true if to-device signalling for group calls will be encrypted with Olm.
+   * If false, it will be sent unencrypted.
+   * @returns boolean Whether group call signalling will be encrypted
+   */
+  getUseE2eForGroupCall() {
+    return this.useE2eForGroupCall;
+  }
+
+  /**
+   * Creates a new call.
+   * The place*Call methods on the returned call can be used to actually place a call
+   *
+   * @param roomId - The room the call is to be placed in.
+   * @returns the call or null if the browser doesn't support calling.
+   */
+  createCall(roomId) {
+    return createNewMatrixCall(this, roomId);
+  }
+
+  /**
+   * Creates a new group call and sends the associated state event
+   * to alert other members that the room now has a group call.
+   *
+   * @param roomId - The room the call is to be placed in.
+   */
+  async createGroupCall(roomId, type, isPtt, intent, dataChannelsEnabled, dataChannelOptions) {
+    if (this.getGroupCallForRoom(roomId)) {
+      throw new Error(`${roomId} already has an existing group call`);
+    }
+    const room = this.getRoom(roomId);
+    if (!room) {
+      throw new Error(`Cannot find room ${roomId}`);
+    }
+
+    // Because without Media section a WebRTC connection is not possible, so need a RTCDataChannel to set up a
+    // no media WebRTC connection anyway.
+    return new GroupCall(this, room, type, isPtt, intent, undefined, dataChannelsEnabled || this.isVoipWithNoMediaAllowed, dataChannelOptions, this.isVoipWithNoMediaAllowed, this.useLivekitForGroupCalls, this.livekitServiceURL).create();
+  }
+  getLivekitServiceURL() {
+    return this.livekitServiceURL;
+  }
+
+  // This shouldn't need to exist, but the widget API has startup ordering problems that
+  // mean it doesn't know the livekit URL fast enough: remove this once this is fixed.
+  setLivekitServiceURL(newURL) {
+    this.livekitServiceURL = newURL;
+  }
+
+  /**
+   * Wait until an initial state for the given room has been processed by the
+   * client and the client is aware of any ongoing group calls. Awaiting on
+   * the promise returned by this method before calling getGroupCallForRoom()
+   * avoids races where getGroupCallForRoom is called before the state for that
+   * room has been processed. It does not, however, fix other races, eg. two
+   * clients both creating a group call at the same time.
+   * @param roomId - The room ID to wait for
+   * @returns A promise that resolves once existing group calls in the room
+   *          have been processed.
+   */
+  waitUntilRoomReadyForGroupCalls(roomId) {
+    return this.groupCallEventHandler.waitUntilRoomReadyForGroupCalls(roomId);
+  }
+
+  /**
+   * Get an existing group call for the provided room.
+   * @returns The group call or null if it doesn't already exist.
+   */
+  getGroupCallForRoom(roomId) {
+    return this.groupCallEventHandler.groupCalls.get(roomId) || null;
+  }
+
+  /**
+   * Get the current sync state.
+   * @returns the sync state, which may be null.
+   * @see MatrixClient#event:"sync"
+   */
+  getSyncState() {
+    return this.syncApi?.getSyncState() ?? null;
+  }
+
+  /**
+   * Returns the additional data object associated with
+   * the current sync state, or null if there is no
+   * such data.
+   * Sync errors, if available, are put in the 'error' key of
+   * this object.
+   */
+  getSyncStateData() {
+    if (!this.syncApi) {
+      return null;
+    }
+    return this.syncApi.getSyncStateData();
+  }
+
+  /**
+   * Whether the initial sync has completed.
+   * @returns True if at least one sync has happened.
+   */
+  isInitialSyncComplete() {
+    const state = this.getSyncState();
+    if (!state) {
+      return false;
+    }
+    return state === SyncState.Prepared || state === SyncState.Syncing;
+  }
+
+  /**
+   * Return whether the client is configured for a guest account.
+   * @returns True if this is a guest access_token (or no token is supplied).
+   */
+  isGuest() {
+    return this.isGuestAccount;
+  }
+
+  /**
+   * Set whether this client is a guest account. <b>This method is experimental
+   * and may change without warning.</b>
+   * @param guest - True if this is a guest account.
+   * @experimental if the token is a macaroon, it should be encoded in it that it is a 'guest'
+   * access token, which means that the SDK can determine this entirely without
+   * the dev manually flipping this flag.
+   */
+  setGuest(guest) {
+    this.isGuestAccount = guest;
+  }
+
+  /**
+   * Return the provided scheduler, if any.
+   * @returns The scheduler or undefined
+   */
+  getScheduler() {
+    return this.scheduler;
+  }
+
+  /**
+   * Retry a backed off syncing request immediately. This should only be used when
+   * the user <b>explicitly</b> attempts to retry their lost connection.
+   * Will also retry any outbound to-device messages currently in the queue to be sent
+   * (retries of regular outgoing events are handled separately, per-event).
+   * @returns True if this resulted in a request being retried.
+   */
+  retryImmediately() {
+    // don't await for this promise: we just want to kick it off
+    void this.toDeviceMessageQueue.sendQueue();
+    return this.syncApi?.retryImmediately() ?? false;
+  }
+
+  /**
+   * Return the global notification EventTimelineSet, if any
+   *
+   * @returns the globl notification EventTimelineSet
+   */
+  getNotifTimelineSet() {
+    return this.notifTimelineSet;
+  }
+
+  /**
+   * Set the global notification EventTimelineSet
+   *
+   */
+  setNotifTimelineSet(set) {
+    this.notifTimelineSet = set;
+  }
+
+  /**
+   * Gets the cached capabilities of the homeserver, returning cached ones if available.
+   * If there are no cached capabilities and none can be fetched, throw an exception.
+   *
+   * @returns Promise resolving with The capabilities of the homeserver
+   */
+  async getCapabilities() {
+    const caps = this.serverCapabilitiesService.getCached();
+    if (caps) return caps;
+    return this.serverCapabilitiesService.fetch();
+  }
+
+  /**
+   * Gets the cached capabilities of the homeserver. If none have been fetched yet,
+   * return undefined.
+   *
+   * @returns The capabilities of the homeserver
+   */
+  getCachedCapabilities() {
+    return this.serverCapabilitiesService.getCached();
+  }
+
+  /**
+   * Fetches the latest capabilities from the homeserver, ignoring any cached
+   * versions. The newly returned version is cached.
+   *
+   * @returns A promise which resolves to the capabilities of the homeserver
+   */
+  fetchCapabilities() {
+    return this.serverCapabilitiesService.fetch();
+  }
+
+  /**
+   * Initialise support for end-to-end encryption in this client, using the rust matrix-sdk-crypto.
+   *
+   * **WARNING**: the cryptography stack is not thread-safe. Having multiple `MatrixClient` instances connected to
+   * the same Indexed DB will cause data corruption and decryption failures. The application layer is responsible for
+   * ensuring that only one `MatrixClient` issue is instantiated at a time.
+   *
+   * @param args.useIndexedDB - True to use an indexeddb store, false to use an in-memory store. Defaults to 'true'.
+   * @param args.cryptoDatabasePrefix - The database name to use for indexeddb, defaults to 'matrix-js-sdk'.
+   *    Unused if useIndexedDB is 'false'.
+   * @param args.storageKey - A key with which to encrypt the indexeddb store. If provided, it must be exactly
+   *    32 bytes of data, and must be the same each time the client is initialised for a given device.
+   *    If both this and `storagePassword` are unspecified, the store will be unencrypted.
+   * @param args.storagePassword - An alternative to `storageKey`. A password which will be used to derive a key to
+   *    encrypt the store with. Deriving a key from a password is (deliberately) a slow operation, so prefer
+   *    to pass a `storageKey` directly where possible.
+   * @param args.caCertsPem - Optional PEM-formatted string that provides CA certificates. These will be used to check
+   *    X.509 signatures on user identities. Any user identity that has a valid signature according to the supplied
+   *    CAs will be considered verified, without any manual verification taking place.
+   *    NOTE: this is an unspecified extension to Matrix. Applications should exercise caution when using it.
+   * @param args.x509Signer - Optional async function for signing some data with an X.509 certificate. Used to sign
+   *    the user's identity so compatible clients will recognise this user as verified without manual verification
+   *    taking place. If you supply this you must also supply `x509Validity`.
+   *    NOTE: this is an unspecified extension to Matrix. Applications should exercise caution when using it.
+   * @param args.x509Validity - Optional function returning the validity period of the X.509 certificate used for
+   *    signing, as the number of milliseconds since the Unix epoch. If you supply this you must also supply
+   *    `x509Signer`.
+   *    NOTE: this is an unspecified extension to Matrix. Applications should exercise caution when using it.
+   *
+   * @returns a Promise which will resolve when the crypto layer has been
+   *    successfully initialised.
+   */
+  async initRustCrypto(args = {}) {
+    if (this.cryptoBackend) {
+      this.logger.warn("Attempt to re-initialise e2e encryption on MatrixClient");
+      return;
+    }
+    const userId = this.getUserId();
+    if (userId === null) {
+      throw new Error(`Cannot enable encryption on MatrixClient with unknown userId: ` + `ensure userId is passed in createClient().`);
+    }
+    const deviceId = this.getDeviceId();
+    if (deviceId === null) {
+      throw new Error(`Cannot enable encryption on MatrixClient with unknown deviceId: ` + `ensure deviceId is passed in createClient().`);
+    }
+
+    // importing rust-crypto will download the webassembly, so we delay it until we know it will be
+    // needed.
+    this.logger.debug("Downloading Rust crypto library");
+    const RustCrypto = await import("./rust-crypto/index.js");
+    const rustCrypto = await RustCrypto.initRustCrypto({
+      logger: this.logger,
+      http: this.http,
+      userId: userId,
+      deviceId: deviceId,
+      secretStorage: this.secretStorage,
+      cryptoCallbacks: this.cryptoCallbacks,
+      storePrefix: args.useIndexedDB === false ? null : args.cryptoDatabasePrefix ?? RUST_SDK_STORE_PREFIX,
+      storeKey: args.storageKey,
+      storePassphrase: args.storagePassword,
+      legacyCryptoStore: this.legacyCryptoStore,
+      legacyPickleKey: this.legacyPickleKey ?? "DEFAULT_KEY",
+      legacyMigrationProgressListener: (progress, total) => {
+        this.emit(CryptoEvent.LegacyCryptoStoreMigrationProgress, progress, total);
+      },
+      enableEncryptedStateEvents: this.enableEncryptedStateEvents,
+      caCertsPem: args.caCertsPem,
+      x509Signer: args.x509Signer,
+      x509Validity: args.x509Validity
+    });
+    rustCrypto.setSupportedVerificationMethods(this.verificationMethods);
+    this.cryptoBackend = rustCrypto;
+
+    // attach the event listeners needed by RustCrypto
+    this.on(RoomMemberEvent.Membership, rustCrypto.onRoomMembership.bind(rustCrypto));
+    this.on(RoomStateEvent.Events, rustCrypto.onRoomStateEvent.bind(rustCrypto));
+    this.on(ClientEvent.Event, event => {
+      void rustCrypto.onLiveEventFromSync(event);
+    });
+
+    // re-emit the events emitted by the crypto impl
+    this.reEmitter.reEmit(rustCrypto, [CryptoEvent.VerificationRequestReceived, CryptoEvent.UserTrustStatusChanged, CryptoEvent.KeyBackupStatus, CryptoEvent.KeyBackupSessionsRemaining, CryptoEvent.KeyBackupFailed, CryptoEvent.KeyBackupDecryptionKeyCached, CryptoEvent.KeysChanged, CryptoEvent.DevicesUpdated, CryptoEvent.WillUpdateDevices, CryptoEvent.DehydratedDeviceCreated, CryptoEvent.DehydratedDeviceUploaded, CryptoEvent.RehydrationStarted, CryptoEvent.RehydrationProgress, CryptoEvent.RehydrationCompleted, CryptoEvent.RehydrationError, CryptoEvent.DehydrationKeyCached, CryptoEvent.DehydratedDeviceRotationError]);
+  }
+
+  /**
+   * Access the server-side secret storage API for this client.
+   */
+  get secretStorage() {
+    return this._secretStorage;
+  }
+
+  /**
+   * Access the crypto API for this client.
+   *
+   * If end-to-end encryption has been enabled for this client (via {@link initRustCrypto}),
+   * returns an object giving access to the crypto API. Otherwise, returns `undefined`.
+   */
+  getCrypto() {
+    return this.cryptoBackend;
+  }
+
+  /**
+   * Whether encryption is enabled for a room.
+   * @param roomId - the room id to query.
+   * @returns whether encryption is enabled.
+   *
+   * @deprecated Not correctly supported for Rust Cryptography. Use {@link CryptoApi.isEncryptionEnabledInRoom} and/or
+   *    {@link Room.hasEncryptionStateEvent}.
+   */
+  isRoomEncrypted(roomId) {
+    const room = this.getRoom(roomId);
+    if (!room) {
+      // we don't know about this room, so can't determine if it should be
+      // encrypted. Let's assume not.
+      return false;
+    }
+
+    // if there is an 'm.room.encryption' event in this room, it should be
+    // encrypted (independently of whether we actually support encryption)
+    return room.hasEncryptionStateEvent();
+  }
+
+  /**
+   * Check whether the key backup private key is stored in secret storage.
+   * @returns map of key name to key info the secret is
+   *     encrypted with, or null if it is not present or not encrypted with a
+   *     trusted key
+   */
+  isKeyBackupKeyStored() {
+    return Promise.resolve(this.secretStorage.isStored("m.megolm_backup.v1"));
+  }
+  makeKeyBackupPath(roomId, sessionId, version) {
+    let path;
+    if (sessionId !== undefined) {
+      path = utils.encodeUri("/room_keys/keys/$roomId/$sessionId", {
+        $roomId: roomId,
+        $sessionId: sessionId
+      });
+    } else if (roomId !== undefined) {
+      path = utils.encodeUri("/room_keys/keys/$roomId", {
+        $roomId: roomId
+      });
+    } else {
+      path = "/room_keys/keys";
+    }
+    const queryData = version === undefined ? undefined : {
+      version
+    };
+    return {
+      path,
+      queryData
+    };
+  }
+  async deleteKeysFromBackup(roomId, sessionId, version) {
+    const path = this.makeKeyBackupPath(roomId, sessionId, version);
+    await this.http.authedRequest(Method.Delete, path.path, path.queryData, undefined, {
+      prefix: ClientPrefix.V3
+    });
+  }
+
+  /**
+   * Get the config for the media repository.
+   *
+   * @param useAuthenticatedMedia - If true, the caller supports authenticated
+   * media and wants an authentication-required URL. Note that server support
+   * for authenticated media will *not* be checked - it is the caller's responsibility
+   * to do so before calling this function.
+   *
+   * @returns Promise which resolves with an object containing the config.
+   */
+  getMediaConfig(useAuthenticatedMedia = false) {
+    const path = useAuthenticatedMedia ? "/media/config" : "/config";
+    return this.http.authedRequest(Method.Get, path, undefined, undefined, {
+      prefix: useAuthenticatedMedia ? ClientPrefix.V1 : MediaPrefix.V3
+    });
+  }
+
+  /**
+   * Get the room for the given room ID.
+   * This function will return a valid room for any room for which a Room event
+   * has been emitted. Note in particular that other events, eg. RoomState.members
+   * will be emitted for a room before this function will return the given room.
+   * @param roomId - The room ID
+   * @returns The Room or null if it doesn't exist or there is no data store.
+   */
+  getRoom(roomId) {
+    if (!roomId) {
+      return null;
+    }
+    return this.store.getRoom(roomId);
+  }
+
+  /**
+   * Retrieve all known rooms.
+   * @returns A list of rooms, or an empty list if there is no data store.
+   */
+  getRooms() {
+    return this.store.getRooms();
+  }
+
+  /**
+   * Retrieve all rooms that should be displayed to the user
+   * This is essentially getRooms() with some rooms filtered out, eg. old versions
+   * of rooms that have been replaced or (in future) other rooms that have been
+   * marked at the protocol level as not to be displayed to the user.
+   *
+   * @param msc3946ProcessDynamicPredecessor - if true, look for an
+   *                                           m.room.predecessor state event and
+   *                                           use it if found (MSC3946).
+   * @returns A list of rooms, or an empty list if there is no data store.
+   */
+  getVisibleRooms(msc3946ProcessDynamicPredecessor = false) {
+    const allRooms = this.store.getRooms();
+    const visibleRooms = new Set(allRooms);
+    for (const room of visibleRooms) {
+      const predecessors = this.findPredecessorRooms(room, true, msc3946ProcessDynamicPredecessor);
+      for (const predecessor of predecessors) {
+        visibleRooms.delete(predecessor);
+      }
+    }
+    return Array.from(visibleRooms);
+  }
+
+  /**
+   * Determine whether the user has at least one encrypted room, waiting for the initial sync to
+   * complete first if it has not already done so.
+   *
+   * A room counts as encrypted if the crypto backend considers it encrypted (see
+   * {@link CryptoApi.isEncryptionEnabledInRoom}). This covers rooms whose encryption state event
+   * has been validated, and rooms the crypto store remembers as encrypted (room encryption
+   * cannot be disabled once enabled).
+   *
+   * Intended to let clients tailor warnings about identity resets, since a user with no encrypted
+   * rooms has no encrypted message history to lose.
+   *
+   * Note: when this client was configured to use sliding sync, only the rooms known locally are
+   * considered, which may be a subset of the user's true room list.
+   *
+   * @param timeoutMs - how long to wait for the initial sync, in milliseconds.
+   * @returns Whether the user has at least one encrypted room.
+   * @throws {@link TimeoutError} if the initial sync does not complete within `timeoutMs`. The
+   *     answer is then unknown: callers should treat this as "may have encrypted rooms", not as
+   *     `false`.
+   */
+  async hasEncryptedRooms(timeoutMs) {
+    if (!this.isInitialSyncComplete()) {
+      await this.waitForInitialSync(timeoutMs);
+    }
+    for (const room of this.getRooms()) {
+      // Only consider rooms the user has joined, and ignore spaces since they are not
+      // intended for conversations (and most clients don't allow messages in them anyway).
+      if (room.getMyMembership() !== KnownMembership.Join || room.isSpaceRoom()) {
+        continue;
+      }
+      if (await this.cryptoBackend?.isEncryptionEnabledInRoom(room.roomId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Wait for the initial sync to complete.
+   *
+   * @param timeoutMs - how long to wait, in milliseconds.
+   * @throws {@link TimeoutError} if the initial sync does not complete in time.
+   * @throws {@link ClientStoppedError} if the client is stopped before the initial sync completes.
+   */
+  waitForInitialSync(timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const onSync = state => {
+        if (state === SyncState.Prepared || state === SyncState.Syncing) {
+          cleanup();
+          resolve();
+        } else if (state === SyncState.Stopped) {
+          // The initial sync can no longer complete.
+          cleanup();
+          reject(new ClientStoppedError());
+        }
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new TimeoutError("Initial sync did not complete within the given timeout"));
+      }, timeoutMs);
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.off(ClientEvent.Sync, onSync);
+      };
+      this.on(ClientEvent.Sync, onSync);
+    });
+  }
+
+  /**
+   * Retrieve a user.
+   * @param userId - The user ID to retrieve.
+   * @returns A user or null if there is no data store or the user does
+   * not exist.
+   */
+  getUser(userId) {
+    return this.store.getUser(userId);
+  }
+
+  /**
+   * Retrieve all known users.
+   * @returns A list of users, or an empty list if there is no data store.
+   */
+  getUsers() {
+    return this.store.getUsers();
+  }
+
+  /**
+   * Set account data event for the current user, and wait for the result to be echoed over `/sync`.
+   *
+   * Waiting for the remote echo ensures that a subsequent call to {@link getAccountData} will return the updated
+   * value.
+   *
+   * If called before the client is started with {@link startClient}, logs a warning and falls back to
+   * {@link setAccountDataRaw}.
+   *
+   * Retries the request up to 5 times in the case of an {@link ConnectionError}.
+   *
+   * @param eventType - The event type
+   * @param content - the contents object for the event
+   */
+  async setAccountData(eventType, content) {
+    // If the sync loop is not running, fall back to setAccountDataRaw.
+    if (!this.clientRunning) {
+      this.logger.warn("Calling `setAccountData` before the client is started: `getAccountData` may return inconsistent results.");
+      return await retryNetworkOperation(5, () => this.setAccountDataRaw(eventType, content));
+    }
+
+    // If the account data is already correct, then we cannot expect an update over sync, and the operation
+    // is, in any case, a no-op.
+    //
+    // NB that we rely on this operation being synchronous to avoid a race condition: there must be no `await`
+    // between here and `this.addListener` below, in case we miss an update.
+    const existingData = this.store.getAccountData(eventType);
+    if (existingData && deepCompare(existingData.event.content, content)) return {};
+
+    // Create a promise which will resolve when the update is received
+    const updatedResolvers = Promise.withResolvers();
+    function accountDataListener(event) {
+      // Note that we cannot safely check that the content matches what we expected, because there is a race:
+      //   * We set the new content
+      //   * Another client sets alternative content
+      //   * Then /sync returns, but only reflects the latest content.
+      //
+      // Of course there is room for debate over what we should actually do in that case -- a subsequent
+      // `getAccountData` isn't going to return the expected value, but whose fault is that? Databases are hard.
+      //
+      // Anyway, what we *shouldn't* do is get stuck in a loop. I think the best we can do is check that the event
+      // type matches.
+      if (event.getType() === eventType) updatedResolvers.resolve();
+    }
+    this.addListener(ClientEvent.AccountData, accountDataListener);
+    try {
+      const result = await retryNetworkOperation(5, () => this.setAccountDataRaw(eventType, content));
+      await updatedResolvers.promise;
+      return result;
+    } finally {
+      this.removeListener(ClientEvent.AccountData, accountDataListener);
+    }
+  }
+
+  /**
+   * Set account data event for the current user, without waiting for the remote echo.
+   *
+   * @param eventType - The event type
+   * @param content - the contents object for the event
+   */
+  setAccountDataRaw(eventType, content) {
+    const path = utils.encodeUri("/user/$userId/account_data/$type", {
+      $userId: this.credentials.userId,
+      $type: eventType
+    });
+    return this.http.authedRequest(Method.Put, path, undefined, content);
+  }
+
+  /**
+   * Get account data event of given type for the current user.
+   * @param eventType - The event type
+   * @returns The contents of the given account data event
+   */
+  getAccountData(eventType) {
+    return this.store.getAccountData(eventType);
+  }
+
+  /**
+   * Get account data event of given type for the current user. This variant
+   * gets account data directly from the homeserver if the local store is not
+   * ready, which can be useful very early in startup before the initial sync.
+   * @param eventType - The event type
+   * @returns Promise which resolves: The contents of the given account data event.
+   * @returns Rejects: with an error response.
+   */
+  async getAccountDataFromServer(eventType) {
+    if (this.isInitialSyncComplete()) {
+      const event = this.store.getAccountData(eventType);
+      if (!event) {
+        return null;
+      }
+      // The network version below returns just the content, so this branch
+      // does the same to match.
+      return event.getContent();
+    }
+    const path = utils.encodeUri("/user/$userId/account_data/$type", {
+      $userId: this.credentials.userId,
+      $type: eventType
+    });
+    try {
+      return await this.http.authedRequest(Method.Get, path);
+    } catch (e) {
+      if (e.data?.errcode === "M_NOT_FOUND") {
+        return null;
+      }
+      throw e;
+    }
+  }
+  async deleteAccountData(eventType) {
+    await this.setAccountData(eventType, {});
+  }
+
+  /**
+   * Gets the users that are ignored by this client
+   * @returns The array of users that are ignored (empty if none)
+   */
+  getIgnoredUsers() {
+    const event = this.getAccountData(EventType.IgnoredUserList);
+    if (!event?.getContent()["ignored_users"]) return [];
+    return Object.keys(event.getContent()["ignored_users"]);
+  }
+
+  /**
+   * Sets the users that the current user should ignore.
+   * @param userIds - the user IDs to ignore
+   * @returns Promise which resolves: an empty object
+   * @returns Rejects: with an error response.
+   */
+  setIgnoredUsers(userIds) {
+    const content = {
+      ignored_users: {}
+    };
+    userIds.forEach(u => {
+      content.ignored_users[u] = {};
+    });
+    return this.setAccountData(EventType.IgnoredUserList, content);
+  }
+
+  /**
+   * Gets whether or not a specific user is being ignored by this client.
+   * @param userId - the user ID to check
+   * @returns true if the user is ignored, false otherwise
+   */
+  isUserIgnored(userId) {
+    return this.getIgnoredUsers().includes(userId);
+  }
+
+  /**
+   * Join a room. If you have already joined the room, this will no-op.
+   * @param roomIdOrAlias - The room ID or room alias to join.
+   * @param opts - Options when joining the room.
+   * @returns Promise which resolves: Room object.
+   * @returns Rejects: with an error response.
+   */
+  async joinRoom(roomIdOrAlias, opts = {}) {
+    const room = this.getRoom(roomIdOrAlias);
+    const roomMember = room?.getMember(this.getSafeUserId());
+    const preJoinMembership = roomMember?.membership;
+
+    // If we were invited to the room, the ID of the user that sent the invite. Otherwise, `null`.
+    const inviter = preJoinMembership == KnownMembership.Invite ? roomMember?.events.member?.getSender() ?? null : null;
+    this.logger.debug(`joinRoom[${roomIdOrAlias}]: preJoinMembership=${preJoinMembership}, inviter=${inviter}, opts=${JSON.stringify(opts)}`);
+    if (preJoinMembership == KnownMembership.Join) return room;
+    let signPromise = Promise.resolve();
+    if (opts.inviteSignUrl) {
+      const url = new URL(opts.inviteSignUrl);
+      url.searchParams.set("mxid", this.credentials.userId);
+      signPromise = this.http.requestOtherUrl(Method.Post, url);
+    }
+    const queryParams = {};
+    if (opts.viaServers) {
+      // server_name has been deprecated in favour of via with Matrix >1.11 (MSC4156)
+      // We only use the first 3 servers, to avoid URI length issues.
+      queryParams.via = queryParams.server_name = opts.viaServers.slice(0, 3);
+    }
+    const data = {};
+    const signedInviteObj = await signPromise;
+    if (signedInviteObj) {
+      data.third_party_signed = signedInviteObj;
+    }
+    const path = utils.encodeUri("/join/$roomid", {
+      $roomid: roomIdOrAlias
+    });
+    const res = await this.http.authedRequest(Method.Post, path, queryParams, data);
+    const roomId = res.room_id;
+    if (inviter && this.cryptoBackend) {
+      // Flag upfront that we are waiting for a key bundle, so that if we crash mid-import, we can try again.
+      await this.cryptoBackend.markRoomAsPendingKeyBundle(roomId, inviter);
+      // Try to accept the room key bundle specified in a `m.room_key_bundle` to-device message we (might have) already received.
+      await this.cryptoBackend.maybeAcceptKeyBundle(roomId, inviter);
+    }
+
+    // In case we were originally given an alias, check the room cache again
+    // with the resolved ID - this method is supposed to no-op if we already
+    // were in the room, after all.
+    const resolvedRoom = this.getRoom(roomId);
+    if (resolvedRoom?.hasMembershipState(this.credentials.userId, KnownMembership.Join)) return resolvedRoom;
+    const syncApi = new SyncApi(this, this.clientOpts, this.buildSyncApiOptions());
+    return syncApi.createRoom(roomId);
+  }
+
+  /**
+   * Knock a room. If you have already knocked the room, this will no-op.
+   * @param roomIdOrAlias - The room ID or room alias to knock.
+   * @param opts - Options when knocking the room.
+   * @returns Promise which resolves: `{room_id: {string}}`
+   * @returns Rejects: with an error response.
+   */
+  knockRoom(roomIdOrAlias, opts = {}) {
+    const room = this.getRoom(roomIdOrAlias);
+    if (room?.hasMembershipState(this.credentials.userId, KnownMembership.Knock)) {
+      return Promise.resolve({
+        room_id: room.roomId
+      });
+    }
+    const path = utils.encodeUri("/knock/$roomIdOrAlias", {
+      $roomIdOrAlias: roomIdOrAlias
+    });
+    const queryParams = {};
+    if (opts.viaServers) {
+      // We only use the first 3 servers, to avoid URI length issues.
+      const viaServers = Array.isArray(opts.viaServers) ? opts.viaServers.slice(0, 3) : [opts.viaServers];
+      // server_name has been deprecated in favour of via with Matrix >1.11 (MSC4156)
+      queryParams.server_name = viaServers;
+      queryParams.via = viaServers;
+    }
+    const body = {};
+    if (opts.reason) {
+      body.reason = opts.reason;
+    }
+    return this.http.authedRequest(Method.Post, path, queryParams, body);
+  }
+
+  /**
+   * Resend an event. Will also retry any to-device messages waiting to be sent.
+   * @param event - The event to resend.
+   * @param room - Optional. The room the event is in. Will update the
+   * timeline entry if provided.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+  resendEvent(event, room) {
+    // also kick the to-device queue to retry
+    void this.toDeviceMessageQueue.sendQueue();
+    this.updatePendingEventStatus(room, event, EventStatus.SENDING);
+    return this.encryptAndSendEvent(room, event);
+  }
+
+  /**
+   * Cancel a queued or unsent event.
+   *
+   * @param event -   Event to cancel
+   * @throws Error if the event is not in QUEUED, NOT_SENT or ENCRYPTING state
+   */
+  cancelPendingEvent(event) {
+    if (![EventStatus.QUEUED, EventStatus.NOT_SENT, EventStatus.ENCRYPTING].includes(event.status)) {
+      throw new Error("cannot cancel an event with status " + event.status);
+    }
+
+    // If the event is currently being encrypted then remove it from the pending list, to indicate that it should
+    // not be sent.
+    if (event.status === EventStatus.ENCRYPTING) {
+      this.eventsBeingEncrypted.delete(event.getId());
+    } else if (this.scheduler && event.status === EventStatus.QUEUED) {
+      // tell the scheduler to forget about it, if it's queued
+      this.scheduler.removeEventFromQueue(event);
+    }
+
+    // then tell the room about the change of state, which will remove it
+    // from the room's list of pending events.
+    const room = this.getRoom(event.getRoomId());
+    this.updatePendingEventStatus(room, event, EventStatus.CANCELLED);
+  }
+
+  /**
+   * @returns Promise which resolves: TODO
+   * @returns Rejects: with an error response.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+  setRoomName(roomId, name) {
+    return this.sendStateEvent(roomId, EventType.RoomName, {
+      name: name
+    });
+  }
+
+  /**
+   * @param roomId - The room to update the topic in.
+   * @param topic - The plaintext topic. May be empty to remove the topic.
+   * @param htmlTopic - Optional.
+   * @returns Promise which resolves: TODO
+   * @returns Rejects: with an error response.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+  setRoomTopic(roomId, topic, htmlTopic) {
+    const content = ContentHelpers.makeTopicContent(topic, htmlTopic);
+    return this.sendStateEvent(roomId, EventType.RoomTopic, content);
+  }
+
+  /**
+   * @returns Promise which resolves: to an object keyed by tagId with objects containing a numeric order field.
+   * @returns Rejects: with an error response.
+   */
+  getRoomTags(roomId) {
+    const path = utils.encodeUri("/user/$userId/rooms/$roomId/tags", {
+      $userId: this.credentials.userId,
+      $roomId: roomId
+    });
+    return this.http.authedRequest(Method.Get, path);
+  }
+
+  /**
+   * @param tagName - name of room tag to be set
+   * @param metadata - associated with that tag to be stored
+   * @returns Promise which resolves: to an empty object
+   * @returns Rejects: with an error response.
+   */
+  setRoomTag(roomId, tagName, metadata = {}) {
+    const path = utils.encodeUri("/user/$userId/rooms/$roomId/tags/$tag", {
+      $userId: this.credentials.userId,
+      $roomId: roomId,
+      $tag: tagName
+    });
+    return this.http.authedRequest(Method.Put, path, undefined, metadata);
+  }
+
+  /**
+   * @param tagName - name of room tag to be removed
+   * @returns Promise which resolves: to an empty object
+   * @returns Rejects: with an error response.
+   */
+  deleteRoomTag(roomId, tagName) {
+    const path = utils.encodeUri("/user/$userId/rooms/$roomId/tags/$tag", {
+      $userId: this.credentials.userId,
+      $roomId: roomId,
+      $tag: tagName
+    });
+    return this.http.authedRequest(Method.Delete, path);
+  }
+
+  /**
+   * @param roomId - the ID of the room this event should be stored within
+   * @param eventType - event type to be set
+   * @param content - event content
+   * @returns Promise which resolves: to an empty object `{}`
+   * @returns Rejects: with an error response.
+   */
+  setRoomAccountData(roomId, eventType, content) {
+    const path = utils.encodeUri("/user/$userId/rooms/$roomId/account_data/$type", {
+      $userId: this.credentials.userId,
+      $roomId: roomId,
+      $type: eventType
+    });
+    return this.http.authedRequest(Method.Put, path, undefined, content);
+  }
+
+  /**
+   * Set a power level to one or multiple users.
+   * Will apply changes atop of current power level event from local state if running & synced, falling back
+   * to fetching latest from the `/state/` API.
+   * @param roomId - the room to update power levels in
+   * @param userId - the ID of the user or users to update power levels of
+   * @param powerLevel - the numeric power level to update given users to
+   * @returns Promise which resolves: to an ISendEventResponse object
+   * @returns Rejects: with an error response.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+  async setPowerLevel(roomId, userId, powerLevel) {
+    let content;
+    if (this.clientRunning && this.isInitialSyncComplete()) {
+      content = this.getRoom(roomId)?.currentState?.getStateEvents(EventType.RoomPowerLevels, "")?.getContent();
+    }
+    if (!content) {
+      try {
+        content = await this.getStateEvent(roomId, EventType.RoomPowerLevels, "");
+      } catch (e) {
+        // It is possible for a Matrix room to not have a power levels event
+        if (e instanceof MatrixError && e.errcode === "M_NOT_FOUND") {
+          content = {};
+        } else {
+          throw e;
+        }
+      }
+    }
+
+    // take a copy of the content to ensure we don't corrupt
+    // existing client state with a failed power level change
+    content = utils.deepCopy(content);
+    if (!content?.users) {
+      content.users = {};
+    }
+    const users = Array.isArray(userId) ? userId : [userId];
+    for (const user of users) {
+      if (powerLevel == null) {
+        delete content.users[user];
+      } else {
+        content.users[user] = powerLevel;
+      }
+    }
+    return this.sendStateEvent(roomId, EventType.RoomPowerLevels, content, "");
+  }
+
+  /**
+   * Create an m.beacon_info event
+   * @returns
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+  async unstable_createLiveBeacon(roomId, beaconInfoContent) {
+    return this.unstable_setLiveBeacon(roomId, beaconInfoContent);
+  }
+
+  /**
+   * Upsert a live beacon event
+   * using a specific m.beacon_info.* event variable type
+   * @param roomId - string
+   * @returns
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+  async unstable_setLiveBeacon(roomId, beaconInfoContent) {
+    return this.sendStateEvent(roomId, M_BEACON_INFO.name, beaconInfoContent, this.getUserId());
+  }
+
+  /**
+   * Send a Matrix timeline event.
+   * @param roomId The room to send to.
+   * @param eventType The event type.
+   * @param content The event content.
+   * @param txnId An optional ID to deduplicate requests in case of repeated attempts.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+
+  sendEvent(roomId, threadIdOrEventType, eventTypeOrContent, contentOrTxnId, txnIdOrVoid) {
+    let threadId;
+    let eventType;
+    let content;
+    let txnId;
+    if (!threadIdOrEventType?.startsWith(EVENT_ID_PREFIX) && threadIdOrEventType !== null) {
+      txnId = contentOrTxnId;
+      content = eventTypeOrContent;
+      eventType = threadIdOrEventType;
+      threadId = null;
+    } else {
+      txnId = txnIdOrVoid;
+      content = contentOrTxnId;
+      eventType = eventTypeOrContent;
+      threadId = threadIdOrEventType;
+    }
+    this.addThreadRelationIfNeeded(content, threadId, roomId);
+    return this.sendCompleteEvent({
+      roomId,
+      threadId,
+      eventObject: {
+        type: eventType,
+        content
+      },
+      txnId
+    });
+  }
+
+  /**
+   * If we expect that an event is part of a thread but is missing the relation
+   * we need to add it manually, as well as the reply fallback
+   */
+  addThreadRelationIfNeeded(content, threadId, roomId) {
+    if (threadId && !content["m.relates_to"]?.rel_type) {
+      const isReply = !!content["m.relates_to"]?.["m.in_reply_to"];
+      content["m.relates_to"] = _objectSpread(_objectSpread({}, content["m.relates_to"]), {}, {
+        rel_type: THREAD_RELATION_TYPE.name,
+        event_id: threadId,
+        // Set is_falling_back to true unless this is actually intended to be a reply
+        is_falling_back: !isReply
+      });
+      const thread = this.getRoom(roomId)?.getThread(threadId);
+      if (thread && !isReply) {
+        content["m.relates_to"]["m.in_reply_to"] = {
+          event_id: thread.lastReply(ev => {
+            return ev.isRelation(THREAD_RELATION_TYPE.name) && !ev.status;
+          })?.getId() ?? threadId
+        };
+      }
+    }
+  }
+
+  /**
+   * Sends an event, adding it to the local echo and encrypting it if the room requires it.
+   *
+   * @param params - What to send and where.
+   * @returns Promise which resolves: to an object with the ID of the sent event.
+   * @returns Rejects: with an error response.
+   */
+
+  /**
+   * Sends a delayed event (MSC4140).
+   *
+   * @param params - What to send and where.
+   * @returns Promise which resolves: to an object with the ID of the scheduled delayed event.
+   * @returns Rejects: with an error response.
+   */
+
+  sendCompleteEvent(params) {
+    const {
+      roomId,
+      threadId,
+      eventObject,
+      queryDict
+    } = params;
+    const delayMs = "delayMs" in params ? params.delayMs : "delayOpts" in params ? this.getDelayMsFromOpts(params.delayOpts) : undefined;
+    const txnId = params.txnId || this.makeTxnId();
+
+    // We always construct a MatrixEvent when sending because the store and scheduler use them.
+    // We'll extract the params back out if it turns out the client has no scheduler or store.
+    const localEvent = new MatrixEvent(Object.assign(eventObject, {
+      event_id: "~" + roomId + ":" + txnId,
+      user_id: this.credentials.userId,
+      sender: this.credentials.userId,
+      room_id: roomId,
+      origin_server_ts: new Date().getTime()
+    }));
+    const room = this.getRoom(roomId);
+    const thread = threadId ? room?.getThread(threadId) : undefined;
+    if (thread) {
+      localEvent.setThread(thread);
+    }
+    if (delayMs === undefined) {
+      // set up re-emitter for this new event - this is normally the job of EventMapper but we don't use it here
+      this.reEmitter.reEmit(localEvent, [MatrixEventEvent.Replaced, MatrixEventEvent.VisibilityChange]);
+      room?.reEmitter.reEmit(localEvent, [MatrixEventEvent.BeforeRedaction]);
+    }
+
+    // if this is a relation or redaction of an event
+    // that hasn't been sent yet (e.g. with a local id starting with a ~)
+    // then listen for the remote echo of that event so that by the time
+    // this event does get sent, we have the correct event_id
+    const targetId = localEvent.getAssociatedId();
+    if (targetId?.startsWith("~")) {
+      const target = room?.getPendingEvents().find(e => e.getId() === targetId);
+      target?.once(MatrixEventEvent.LocalEventIdReplaced, () => {
+        localEvent.updateAssociatedId(target.getId());
+      });
+    }
+    const type = localEvent.getType();
+    this.logger.debug(`sendEvent of type ${type} in ${roomId} with txnId ${txnId}${delayMs !== undefined ? " (delayed event)" : ""}${queryDict ? " query params: " + JSON.stringify(queryDict) : ""}`);
+    localEvent.setTxnId(txnId);
+    localEvent.setStatus(EventStatus.SENDING);
+
+    // TODO: separate store for delayed events?
+    if (delayMs === undefined) {
+      // add this event immediately to the local store as 'sending'.
+      room?.addPendingEvent(localEvent, txnId);
+
+      // addPendingEvent can change the state to NOT_SENT if it believes
+      // that there's other events that have failed. We won't bother to
+      // try sending the event if the state has changed as such.
+      if (localEvent.status === EventStatus.NOT_SENT) {
+        return Promise.reject(new Error("Event blocked by other events not yet sent"));
+      }
+      return this.encryptAndSendEvent(room, localEvent, queryDict);
+    } else {
+      return this.encryptAndSendEvent(room, localEvent, delayMs, queryDict);
+    }
+  }
+
+  /**
+   * encrypts the event if necessary; adds the event to the queue, or sends it; marks the event as sent/unsent
+   * @returns returns a promise which resolves with the result of the send request
+   */
+
+  /**
+   * Encrypts the event if necessary, then schedules it as a delayed event.
+   * @deprecated Support for {@link SendDelayedEventRequestOpts} has been dropped. Use a numeric delay duration instead.
+   * @param delayOpts - Properties of the delay for this event.
+   * @returns returns a promise which resolves with the result of the delayed send request
+   */
+
+  /**
+   * Encrypts the event if necessary, then schedules it as a delayed event.
+   * @experimental based on MSC4140
+   * @param delayMs - A positive non-zero integer of milliseconds the homeserver should wait before sending the event.
+   * @returns returns a promise which resolves with the result of the delayed send request
+   */
+
+  async encryptAndSendEvent(room, event, delayOrQueryDict, queryDict) {
+    if (this.isDelayMsOrOpts(delayOrQueryDict)) {
+      // A delayed event has no local echo in the room, so there is no pending event status to update.
+      await this.encryptEventIfNeeded(event, room ?? undefined, false);
+      return this.sendDelayedEventHttpRequest(event, this.getDelayMsFromArg(delayOrQueryDict), queryDict);
+    }
+    queryDict = delayOrQueryDict;
+    try {
+      let cancelled;
+      this.eventsBeingEncrypted.add(event.getId());
+      try {
+        await this.encryptEventIfNeeded(event, room ?? undefined);
+      } finally {
+        cancelled = !this.eventsBeingEncrypted.delete(event.getId());
+      }
+      if (cancelled) {
+        // cancelled via MatrixClient::cancelPendingEvent
+        return {};
+      }
+
+      // encryptEventIfNeeded may have updated the status from SENDING to ENCRYPTING. If so, we need
+      // to put it back.
+      if (event.status === EventStatus.ENCRYPTING) {
+        this.updatePendingEventStatus(room, event, EventStatus.SENDING);
+      }
+      let promise = null;
+      if (this.scheduler) {
+        // if this returns a promise then the scheduler has control now and will
+        // resolve/reject when it is done. Internally, the scheduler will invoke
+        // processFn which is set to this._sendEventHttpRequest so the same code
+        // path is executed regardless.
+        promise = this.scheduler.queueEvent(event);
+        if (promise && this.scheduler.getQueueForEvent(event).length > 1) {
+          // event is processed FIFO so if the length is 2 or more we know
+          // this event is stuck behind an earlier event.
+          this.updatePendingEventStatus(room, event, EventStatus.QUEUED);
+        }
+      }
+      if (!promise) {
+        promise = this.sendEventHttpRequest(event, queryDict);
+        if (room) {
+          promise = promise.then(res => {
+            room.updatePendingEvent(event, EventStatus.SENT, res["event_id"]);
+            return res;
+          });
+        }
+      }
+      return await promise;
+    } catch (err) {
+      this.logger.error("Error sending event", err);
+      try {
+        // set the error on the event before we update the status:
+        // updating the status emits the event, so the state should be
+        // consistent at that point.
+        event.error = err;
+        this.updatePendingEventStatus(room, event, EventStatus.NOT_SENT);
+      } catch (e) {
+        this.logger.error("Exception in error handler!", e);
+      }
+      if (err instanceof MatrixError) {
+        err.event = event;
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Encrypts the event in place if the room requires it.
+   * @param updatePendingStatus - Whether to mark the event as `ENCRYPTING` while it is being encrypted. Pass
+   *     `false` for events that are not pending events of the room, such as delayed events.
+   */
+  async encryptEventIfNeeded(event, room, updatePendingStatus = true) {
+    // If the room is unknown, we cannot encrypt for it
+    if (!room) return;
+    if (!(await this.shouldEncryptEventForRoom(event, room))) return;
+    if (!this.cryptoBackend && this.usingExternalCrypto) {
+      // The client has opted to allow sending messages to encrypted
+      // rooms even if the room is encrypted, and we haven't set up
+      // crypto. This is useful for users of matrix-org/pantalaimon
+      return;
+    }
+    if (!this.cryptoBackend) {
+      throw new Error("This room is configured to use encryption, but your client does not support encryption.");
+    }
+    if (updatePendingStatus) this.updatePendingEventStatus(room, event, EventStatus.ENCRYPTING);
+    await this.cryptoBackend.encryptEvent(event, room);
+  }
+
+  /**
+   * Determine whether a given event should be encrypted when we send it to the given room.
+   *
+   * This takes into account event type and room configuration.
+   */
+  async shouldEncryptEventForRoom(event, room) {
+    if (event.isEncrypted()) {
+      // this event has already been encrypted; this happens if the
+      // encryption step succeeded, but the send step failed on the first
+      // attempt.
+      return false;
+    }
+    if (event.getType() === EventType.Reaction) {
+      // For reactions, there is a very little gained by encrypting the entire
+      // event, as relation data is already kept in the clear. Event
+      // encryption for a reaction effectively only obscures the event type,
+      // but the purpose is still obvious from the relation data, so nothing
+      // is really gained. It also causes quite a few problems, such as:
+      //   * triggers notifications via default push rules
+      //   * prevents server-side bundling for reactions
+      // The reaction key / content / emoji value does warrant encrypting, but
+      // this will be handled separately by encrypting just this value.
+      // See https://github.com/matrix-org/matrix-doc/pull/1849#pullrequestreview-248763642
+      return false;
+    }
+    if (event.isRedaction()) {
+      // Redactions do not support encryption in the spec at this time.
+      // Whilst it mostly worked in some clients, it wasn't compliant.
+      return false;
+    }
+
+    // If the room has an m.room.encryption event, we should encrypt.
+    if (room.hasEncryptionStateEvent()) return true;
+
+    // If we have a crypto impl, and *it* thinks we should encrypt, then we should.
+    if (await this.cryptoBackend?.isEncryptionEnabledInRoom(room.roomId)) return true;
+
+    // Otherwise, no need to encrypt.
+    return false;
+  }
+
+  /**
+   * Returns the eventType that should be used taking encryption into account
+   * for a given eventType.
+   * @param roomId - the room for the events `eventType` relates to
+   * @param eventType - the event type
+   * @returns the event type taking encryption into account
+   */
+  getEncryptedIfNeededEventType(roomId, eventType) {
+    if (eventType === EventType.Reaction) return eventType;
+    return this.getRoom(roomId)?.hasEncryptionStateEvent() ? EventType.RoomMessageEncrypted : eventType;
+  }
+  updatePendingEventStatus(room, event, newStatus) {
+    if (room) {
+      room.updatePendingEvent(event, newStatus);
+    } else {
+      event.setStatus(newStatus);
+    }
+  }
+  sendEventHttpRequest(event, queryDict) {
+    const path = this.getSendEventPath(event);
+    return this.http.authedRequest(Method.Put, path, queryDict, event.getWireContent()).then(res => {
+      this.logger.debug(`Event sent to ${event.getRoomId()} with event id ${res.event_id}`);
+      return res;
+    });
+  }
+  sendDelayedEventHttpRequest(event, delayMs, queryDict) {
+    const legacyPath = this.getSendEventPath(event);
+    return this.scheduleDelayedEvent({
+      roomId: event.getRoomId(),
+      eventType: event.getWireType(),
+      txnId: event.getTxnId(),
+      stateKey: event.isState() ? event.getStateKey() : undefined,
+      content: event.getWireContent()
+    }, delayMs, legacyPath, queryDict);
+  }
+
+  /**
+   * Schedules a delayed event through the dedicated MSC4140 endpoint.
+   *
+   * Servers implementing an older version of MSC4140 only accept the delay as a query parameter of the
+   * regular send endpoints, and nothing in `/versions` tells the two apart. When the dedicated endpoint is
+   * unrecognised, this falls back to `legacyPath` and remembers to do so for the lifetime of this client.
+   *
+   * @param legacyPath - the regular send endpoint for this event, used for the fallback.
+   * @param queryDict - query parameters to send on either endpoint. On the dedicated endpoint, the MSC4354
+   *     sticky duration is moved to the request body instead.
+   * @throws `Error` if the event is a state event and `queryDict` has an MSC4354 sticky duration, as
+   *     MSC4354 does not allow sticky state events.
+   */
+  async scheduleDelayedEvent(event, delayMs, legacyPath, queryDict, requestOpts = {}) {
+    if (event.stateKey !== undefined && queryDict?.[UNSTABLE_MSC4354_STICKY_DURATION] !== undefined) {
+      throw new Error("A delayed state event cannot have a sticky duration");
+    }
+    if (!this.useDelayedEventEndpointFallback) {
+      const path = utils.encodeUri("/rooms/$roomId/delayed_event/$eventType/$txnId", {
+        $roomId: event.roomId,
+        $eventType: event.eventType,
+        $txnId: event.txnId
+      });
+      const _ref = queryDict ?? {},
+        {
+          [UNSTABLE_MSC4354_STICKY_DURATION]: stickyDuration
+        } = _ref,
+        otherQuery = _objectWithoutProperties(_ref, [UNSTABLE_MSC4354_STICKY_DURATION].map(_toPropertyKey));
+      const body = {
+        delay_ms: delayMs,
+        content: event.content
+      };
+      if (event.stateKey !== undefined) {
+        body.state_key = event.stateKey;
+      }
+      if (stickyDuration !== undefined) {
+        body[UNSTABLE_MSC4354_STICKY_DURATION] = stickyDuration;
+      }
+      try {
+        return await this.http.authedRequest(Method.Put, path, otherQuery, body, _objectSpread(_objectSpread({}, requestOpts), {}, {
+          prefix: `${ClientPrefix.Unstable}/${UNSTABLE_MSC4140_DELAYED_EVENTS}`
+        }));
+      } catch (e) {
+        if (!(e instanceof MatrixError && e.errcode === "M_UNRECOGNIZED")) {
+          throw e;
+        }
+        this.logger.debug("Server does not recognise the delayed event endpoint, using query parameters");
+        this.useDelayedEventEndpointFallback = true;
+      }
+    }
+    return await this.http.authedRequest(Method.Put, legacyPath, _objectSpread({
+      [`${UNSTABLE_MSC4140_DELAYED_EVENTS}.delay`]: delayMs
+    }, queryDict), event.content, requestOpts);
+  }
+
+  /**
+   * Returns the path to PUT the given event to, assigning the event a transaction ID if it has none.
+   */
+  getSendEventPath(event) {
+    let txnId = event.getTxnId();
+    if (!txnId) {
+      txnId = this.makeTxnId();
+      event.setTxnId(txnId);
+    }
+    const pathParams = {
+      $roomId: event.getRoomId(),
+      $eventType: event.getWireType(),
+      $txnId: txnId
+    };
+    if (event.isState()) {
+      let pathTemplate = "/rooms/$roomId/state/$eventType";
+      if (event.getStateKey() && event.getStateKey().length > 0) {
+        pathTemplate = "/rooms/$roomId/state/$eventType/$stateKey";
+      }
+      return utils.encodeUri(pathTemplate, _objectSpread({
+        $stateKey: event.getStateKey()
+      }, pathParams));
+    } else if (event.isRedaction() && event.event.redacts) {
+      const pathTemplate = `/rooms/$roomId/redact/$redactsEventId/$txnId`;
+      return utils.encodeUri(pathTemplate, _objectSpread({
+        $redactsEventId: event.event.redacts
+      }, pathParams));
+    } else {
+      return utils.encodeUri("/rooms/$roomId/send/$eventType/$txnId", pathParams);
+    }
+  }
+
+  /**
+   * @param txnId -  transaction id. One will be made up if not supplied.
+   * @param opts - Redact options
+   * @returns Promise which resolves: TODO
+   * @returns Rejects: with an error response.
+   * @throws Error if called with `with_rel_types` (MSC3912) but the server does not support it.
+   *         Callers should check whether the server supports MSC3912 via `MatrixClient.canSupport`.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+
+  redactEvent(roomId, threadId, eventId, txnId, opts) {
+    if (!eventId?.startsWith(EVENT_ID_PREFIX)) {
+      opts = txnId;
+      txnId = eventId;
+      eventId = threadId;
+      threadId = null;
+    }
+    const reason = opts?.reason;
+    const content = {
+      reason
+    };
+    if (opts?.with_rel_types !== undefined) {
+      if (this.canSupport.get(Feature.RelationBasedRedactions) === ServerSupport.Unsupported) {
+        throw new Error("Server does not support relation based redactions " + `roomId ${roomId} eventId ${eventId} txnId: ${txnId} threadId ${threadId}`);
+      }
+      const withRelTypesPropName = this.canSupport.get(Feature.RelationBasedRedactions) === ServerSupport.Stable ? MSC3912_RELATION_BASED_REDACTIONS_PROP.stable : MSC3912_RELATION_BASED_REDACTIONS_PROP.unstable;
+      content[withRelTypesPropName] = opts.with_rel_types;
+    }
+    return this.sendCompleteEvent({
+      roomId,
+      threadId,
+      eventObject: {
+        type: EventType.RoomRedaction,
+        content,
+        redacts: eventId
+      },
+      txnId: txnId
+    });
+  }
+
+  /**
+   * @param txnId - Optional.
+   * @returns Promise which resolves: to an ISendEventResponse object
+   * @returns Rejects: with an error response.
+   */
+
+  sendMessage(roomId, threadId, content, txnId) {
+    if (typeof threadId !== "string" && threadId !== null) {
+      txnId = content;
+      content = threadId;
+      threadId = null;
+    }
+    const eventType = EventType.RoomMessage;
+    const sendContent = content;
+    return this.sendEvent(roomId, threadId, eventType, sendContent, txnId);
+  }
+
+  /**
+   * @param txnId - Optional.
+   * @returns
+   * @returns Rejects: with an error response.
+   */
+
+  sendTextMessage(roomId, threadId, body, txnId) {
+    if (!threadId?.startsWith(EVENT_ID_PREFIX) && threadId !== null) {
+      txnId = body;
+      body = threadId;
+      threadId = null;
+    }
+    const content = ContentHelpers.makeTextMessage(body);
+    return this.sendMessage(roomId, threadId, content, txnId);
+  }
+
+  /**
+   * @param txnId - Optional.
+   * @returns Promise which resolves: to a ISendEventResponse object
+   * @returns Rejects: with an error response.
+   */
+
+  sendNotice(roomId, threadId, body, txnId) {
+    if (!threadId?.startsWith(EVENT_ID_PREFIX) && threadId !== null) {
+      txnId = body;
+      body = threadId;
+      threadId = null;
+    }
+    const content = ContentHelpers.makeNotice(body);
+    return this.sendMessage(roomId, threadId, content, txnId);
+  }
+
+  /**
+   * @param txnId - Optional.
+   * @returns Promise which resolves: to a ISendEventResponse object
+   * @returns Rejects: with an error response.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+
+  sendEmoteMessage(roomId, threadId, body, txnId) {
+    if (!threadId?.startsWith(EVENT_ID_PREFIX) && threadId !== null) {
+      txnId = body;
+      body = threadId;
+      threadId = null;
+    }
+    const content = ContentHelpers.makeEmoteMessage(body);
+    return this.sendMessage(roomId, threadId, content, txnId);
+  }
+
+  /**
+   * @returns Promise which resolves: to a ISendEventResponse object
+   * @returns Rejects: with an error response.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+
+  sendImageMessage(roomId, threadId, url, info, text = "Image") {
+    if (!threadId?.startsWith(EVENT_ID_PREFIX) && threadId !== null) {
+      text = info || "Image";
+      info = url;
+      url = threadId;
+      threadId = null;
+    }
+    const content = {
+      msgtype: MsgType.Image,
+      url: url,
+      info: info,
+      body: text
+    };
+    return this.sendMessage(roomId, threadId, content);
+  }
+
+  /**
+   * @returns Promise which resolves: to a ISendEventResponse object
+   * @returns Rejects: with an error response.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+
+  sendStickerMessage(roomId, threadId, url, info, text = "Sticker") {
+    if (!threadId?.startsWith(EVENT_ID_PREFIX) && threadId !== null) {
+      text = info || "Sticker";
+      info = url;
+      url = threadId;
+      threadId = null;
+    }
+    const content = {
+      url: url,
+      info: info,
+      body: text
+    };
+    return this.sendEvent(roomId, threadId, EventType.Sticker, content);
+  }
+
+  /**
+   * @returns Promise which resolves: to a ISendEventResponse object
+   * @returns Rejects: with an error response.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+
+  sendHtmlMessage(roomId, threadId, body, htmlBody) {
+    if (!threadId?.startsWith(EVENT_ID_PREFIX) && threadId !== null) {
+      htmlBody = body;
+      body = threadId;
+      threadId = null;
+    }
+    const content = ContentHelpers.makeHtmlMessage(body, htmlBody);
+    return this.sendMessage(roomId, threadId, content);
+  }
+
+  /**
+   * @returns Promise which resolves: to a ISendEventResponse object
+   * @returns Rejects: with an error response.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+
+  sendHtmlNotice(roomId, threadId, body, htmlBody) {
+    if (!threadId?.startsWith(EVENT_ID_PREFIX) && threadId !== null) {
+      htmlBody = body;
+      body = threadId;
+      threadId = null;
+    }
+    const content = ContentHelpers.makeHtmlNotice(body, htmlBody);
+    return this.sendMessage(roomId, threadId, content);
+  }
+
+  /**
+   * @returns Promise which resolves: to a ISendEventResponse object
+   * @returns Rejects: with an error response.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+
+  sendHtmlEmote(roomId, threadId, body, htmlBody) {
+    if (!threadId?.startsWith(EVENT_ID_PREFIX) && threadId !== null) {
+      htmlBody = body;
+      body = threadId;
+      threadId = null;
+    }
+    const content = ContentHelpers.makeHtmlEmote(body, htmlBody);
+    return this.sendMessage(roomId, threadId, content);
+  }
+
+  /**
+   * Send a delayed timeline event.
+   *
+   * Note: This endpoint is unstable, and can throw an `Error`.
+   *   Check progress on [MSC4140](https://github.com/matrix-org/matrix-spec-proposals/pull/4140) for more details.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+  async _unstable_sendDelayedEvent(roomId, delayMsOrOpts, threadId, eventType, content, txnId) {
+    if (!(await this.doesServerSupportUnstableFeature(UNSTABLE_MSC4140_DELAYED_EVENTS))) {
+      throw new UnsupportedDelayedEventsEndpointError("Server does not support the delayed events API", "sendDelayedEvent");
+    }
+    const delayMs = this.getDelayMsFromArg(delayMsOrOpts);
+    this.addThreadRelationIfNeeded(content, threadId, roomId);
+    return this.sendCompleteEvent({
+      roomId,
+      threadId,
+      eventObject: {
+        type: eventType,
+        content
+      },
+      delayMs,
+      txnId
+    });
+  }
+
+  /**
+   * Send a delayed sticky timeline event.
+   *
+   * Note: This endpoint is unstable, and can throw an `Error`.
+   *   Check progress on [MSC4140](https://github.com/matrix-org/matrix-spec-proposals/pull/4140) and
+   *   [MSC4354](https://github.com/matrix-org/matrix-spec-proposals/pull/4354) for more details.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+  async _unstable_sendStickyDelayedEvent(roomId, stickDuration, delayMsOrOpts, threadId, eventType, content, txnId) {
+    if (!isValidStickyDuration(stickDuration)) {
+      throw new Error("Sticky duration must be a positive integer");
+    }
+    if (!(await this.doesServerSupportUnstableFeature(UNSTABLE_MSC4140_DELAYED_EVENTS))) {
+      throw new UnsupportedDelayedEventsEndpointError("Server does not support the delayed events API", "getDelayedEvents");
+    }
+    const delayMs = this.getDelayMsFromArg(delayMsOrOpts);
+    if (!(await this.doesServerSupportUnstableFeature(UNSTABLE_MSC4354_STICKY_EVENTS))) {
+      throw new UnsupportedStickyEventsEndpointError("Server does not support the sticky events", "sendStickyEvent");
+    }
+    this.addThreadRelationIfNeeded(content, threadId, roomId);
+    return this.sendCompleteEvent({
+      roomId,
+      threadId,
+      eventObject: {
+        type: eventType,
+        content
+      },
+      queryDict: {
+        [UNSTABLE_MSC4354_STICKY_DURATION]: stickDuration
+      },
+      delayMs,
+      txnId
+    });
+  }
+
+  /**
+   * Send a delayed state event.
+   *
+   * Note: This endpoint is unstable, and can throw an `Error`.
+   *   Check progress on [MSC4140](https://github.com/matrix-org/matrix-spec-proposals/pull/4140) for more details.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+  async _unstable_sendDelayedStateEvent(roomId, delayMsOrOpts, eventType, content, stateKey = "", opts = {}, txnId) {
+    if (!(await this.doesServerSupportUnstableFeature(UNSTABLE_MSC4140_DELAYED_EVENTS))) {
+      throw new UnsupportedDelayedEventsEndpointError("Server does not support the delayed events API", "sendDelayedStateEvent");
+    }
+    const delayMs = this.getDelayMsFromArg(delayMsOrOpts);
+    const pathParams = {
+      $roomId: roomId,
+      $eventType: eventType,
+      $stateKey: stateKey
+    };
+    let path = utils.encodeUri("/rooms/$roomId/state/$eventType", pathParams);
+    if (stateKey !== undefined) {
+      path = utils.encodeUri(path + "/$stateKey", pathParams);
+    }
+    return this.scheduleDelayedEvent({
+      roomId,
+      eventType,
+      txnId: txnId || this.makeTxnId(),
+      stateKey,
+      content
+    }, delayMs, path, undefined, opts);
+  }
+
+  /**
+   * Send a sticky timeline event.
+   *
+   * Note: This endpoint is unstable, and can throw an `Error`.
+   *   Check progress on [MSC4354](https://github.com/matrix-org/matrix-spec-proposals/pull/4354) for more details.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+  async _unstable_sendStickyEvent(roomId, stickDuration, threadId, eventType, content, txnId) {
+    if (!isValidStickyDuration(stickDuration)) {
+      throw new Error("Sticky duration must be a positive integer");
+    }
+    // Claim our place in the send order before anything asynchronous, so that concurrent calls go out in the
+    // order they were made. The server support check can take a different number of ticks per call.
+    return this.stickyEventSendQueue.enqueue(roomId, eventType, content.msc4354_sticky_key, async () => {
+      if (!(await this.doesServerSupportUnstableFeature(UNSTABLE_MSC4354_STICKY_EVENTS))) {
+        throw new UnsupportedStickyEventsEndpointError("Server does not support the sticky events", "sendStickyEvent");
+      }
+      this.addThreadRelationIfNeeded(content, threadId, roomId);
+      return this.sendCompleteEvent({
+        roomId,
+        threadId,
+        eventObject: {
+          type: eventType,
+          content
+        },
+        queryDict: {
+          [UNSTABLE_MSC4354_STICKY_DURATION]: stickDuration
+        },
+        txnId
+      });
+    });
+  }
+
+  /**
+   * Get information about a specified delayed event owned by the requesting user.
+   *
+   * Note: This endpoint is unstable, and can throw an `Error`.
+   *   Check progress on [MSC4140](https://github.com/matrix-org/matrix-spec-proposals/pull/4140) for more details.
+   */
+  async _unstable_getDelayedEvent(delayId) {
+    // TODO: define a type/interface for the return shape once MSC4140 has become stable
+    if (!(await this.doesServerSupportUnstableFeature(UNSTABLE_MSC4140_DELAYED_EVENTS))) {
+      throw new UnsupportedDelayedEventsEndpointError("Server does not support the delayed events API", "getDelayedEvents");
+    }
+    return await this.http.authedRequest(Method.Get, utils.encodeUri("/delayed_events/$delayId", {
+      $delayId: delayId
+    }), undefined, undefined, {
+      prefix: `${ClientPrefix.Unstable}/${UNSTABLE_MSC4140_DELAYED_EVENTS}`
+    });
+  }
+
+  /**
+   * Get information about delayed events owned by the requesting user.
+   *
+   * Note: This endpoint is unstable, and can throw an `Error`.
+   *   Check progress on [MSC4140](https://github.com/matrix-org/matrix-spec-proposals/pull/4140) for more details.
+   */
+  async _unstable_getDelayedEvents(status, delayId, fromToken) {
+    if (!(await this.doesServerSupportUnstableFeature(UNSTABLE_MSC4140_DELAYED_EVENTS))) {
+      throw new UnsupportedDelayedEventsEndpointError("Server does not support the delayed events API", "getDelayedEvents");
+    }
+    const queryDict = {
+      from: fromToken,
+      status,
+      delay_id: delayId
+    };
+    return await this.http.authedRequest(Method.Get, "/delayed_events", queryDict, undefined, {
+      prefix: `${ClientPrefix.Unstable}/${UNSTABLE_MSC4140_DELAYED_EVENTS}`
+    });
+  }
+
+  /**
+   * Manage a delayed event associated with the given delay_id.
+   *
+   * Note: This endpoint is unstable, and can throw an `Error`.
+   *   Check progress on [MSC4140](https://github.com/matrix-org/matrix-spec-proposals/pull/4140) for more details.
+   *
+   * @deprecated Instead use one of:
+   * - {@link _unstable_cancelScheduledDelayedEvent}
+   * - {@link _unstable_restartScheduledDelayedEvent}
+   * - {@link _unstable_sendScheduledDelayedEvent}
+   */
+  async _unstable_updateDelayedEvent(delayId, action, requestOptions = {}) {
+    if (!(await this.doesServerSupportUnstableFeature(UNSTABLE_MSC4140_DELAYED_EVENTS))) {
+      throw new UnsupportedDelayedEventsEndpointError("Server does not support the delayed events API", "updateDelayedEvent");
+    }
+    return await this.updateScheduledDelayedEventWithActionInBody(delayId, action, requestOptions);
+  }
+
+  /**
+   * Cancel the scheduled delivery of the delayed event matching the provided delayId.
+   *
+   * Note: This endpoint is unstable, and can throw an `Error`.
+   *   Check progress on [MSC4140](https://github.com/matrix-org/matrix-spec-proposals/pull/4140) for more details.
+   *
+   * @throws A M_NOT_FOUND error if no matching delayed event could be found.
+   */
+  async _unstable_cancelScheduledDelayedEvent(delayId, requestOptions = {}) {
+    return await this.updateScheduledDelayedEvent(delayId, UpdateDelayedEventAction.Cancel, requestOptions);
+  }
+
+  /**
+   * Restart the scheduled delivery of the delayed event matching the given delayId.
+   *
+   * Note: This endpoint is unstable, and can throw an `Error`.
+   *   Check progress on [MSC4140](https://github.com/matrix-org/matrix-spec-proposals/pull/4140) for more details.
+   *
+   * @throws A M_NOT_FOUND error if no matching delayed event could be found.
+   */
+  async _unstable_restartScheduledDelayedEvent(delayId, requestOptions = {}) {
+    return await this.updateScheduledDelayedEvent(delayId, UpdateDelayedEventAction.Restart, requestOptions);
+  }
+
+  /**
+   * Immediately send the delayed event matching the given delayId,
+   * instead of waiting for its scheduled delivery.
+   *
+   * Note: This endpoint is unstable, and can throw an `Error`.
+   *   Check progress on [MSC4140](https://github.com/matrix-org/matrix-spec-proposals/pull/4140) for more details.
+   *
+   * @throws A M_NOT_FOUND error if no matching delayed event could be found.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+  async _unstable_sendScheduledDelayedEvent(delayId, requestOptions = {}) {
+    return await this.updateScheduledDelayedEvent(delayId, UpdateDelayedEventAction.Send, requestOptions);
+  }
+  async updateScheduledDelayedEvent(delayId, action, requestOptions = {}) {
+    if (!(await this.doesServerSupportUnstableFeature(UNSTABLE_MSC4140_DELAYED_EVENTS))) {
+      throw new UnsupportedDelayedEventsEndpointError("Server does not support the delayed events API", `${action}ScheduledDelayedEvent`);
+    }
+    try {
+      const path = utils.encodeUri("/delayed_events/$delayId/$action", {
+        $delayId: delayId,
+        $action: action
+      });
+      // Although this endpoint supports being used without authentication,
+      // do authenticate here to make ratelimiting apply per user instead of per source IP address,
+      // if the server supports that
+      return await this.http.authedRequest(Method.Post, path, undefined, undefined, _objectSpread(_objectSpread({}, requestOptions), {}, {
+        prefix: `${ClientPrefix.Unstable}/${UNSTABLE_MSC4140_DELAYED_EVENTS}`
+      }));
+    } catch (e) {
+      if (e instanceof MatrixError && e.errcode === "M_UNRECOGNIZED") {
+        // For backwards compatibility with an older version of this endpoint
+        // which put the update action in the request body instead of the path
+        return await this.updateScheduledDelayedEventWithActionInBody(delayId, action, requestOptions);
+      } else {
+        throw e;
+      }
+    }
+  }
+
+  /**
+   * @deprecated Present for backwards compatibility with an older version of MSC4140
+   * which had a single, authenticated endpoint for updating a delayed event, instead
+   * of one unauthenticated endpoint per update action.
+   */
+  async updateScheduledDelayedEventWithActionInBody(delayId, action, requestOptions = {}) {
+    const path = utils.encodeUri("/delayed_events/$delayId", {
+      $delayId: delayId
+    });
+    const data = {
+      action
+    };
+    try {
+      return await this.http.request(Method.Post, path, undefined, data, _objectSpread(_objectSpread({}, requestOptions), {}, {
+        prefix: `${ClientPrefix.Unstable}/${UNSTABLE_MSC4140_DELAYED_EVENTS}`
+      }));
+    } catch (e) {
+      if (e instanceof MatrixError && e.errcode === "M_MISSING_TOKEN") {
+        // For backwards compatibility with an older version of this endpoint
+        // which required authentication
+        return await this.http.authedRequest(Method.Post, path, undefined, data, _objectSpread(_objectSpread({}, requestOptions), {}, {
+          prefix: `${ClientPrefix.Unstable}/${UNSTABLE_MSC4140_DELAYED_EVENTS}`
+        }));
+      } else {
+        throw e;
+      }
+    }
+  }
+
+  /**
+   * Send a receipt.
+   * @param event - The event being acknowledged
+   * @param receiptType - The kind of receipt e.g. "m.read". Other than
+   * ReceiptType.Read are experimental!
+   * @param body - Additional content to send alongside the receipt.
+   * @param unthreaded - An unthreaded receipt will clear room+thread notifications
+   * @returns Promise which resolves: to an empty object `{}`
+   * @returns Rejects: with an error response.
+   */
+  async sendReceipt(event, receiptType, body, unthreaded = false) {
+    if (this.isGuest()) {
+      return Promise.resolve({}); // guests cannot send receipts so don't bother.
+    }
+    const path = utils.encodeUri("/rooms/$roomId/receipt/$receiptType/$eventId", {
+      $roomId: event.getRoomId(),
+      $receiptType: receiptType,
+      $eventId: event.getId()
+    });
+
+    // Unless we're explicitly making an unthreaded receipt or we don't
+    // support threads, include the `thread_id` property in the body.
+    const shouldAddThreadId = !unthreaded && this.supportsThreads();
+    const fullBody = shouldAddThreadId ? _objectSpread(_objectSpread({}, body), {}, {
+      thread_id: threadIdForReceipt(event)
+    }) : body;
+    const promise = this.http.authedRequest(Method.Post, path, undefined, fullBody || {});
+    const room = this.getRoom(event.getRoomId());
+    if (room && this.credentials.userId) {
+      room.addLocalEchoReceipt(this.credentials.userId, event, receiptType, unthreaded);
+    }
+    return promise;
+  }
+
+  /**
+   * Send a read receipt.
+   * @param event - The event that has been read.
+   * @param receiptType - other than ReceiptType.Read are experimental! Optional.
+   * @returns Promise which resolves: to an empty object `{}`
+   * @returns Rejects: with an error response.
+   */
+  async sendReadReceipt(event, receiptType = ReceiptType.Read, unthreaded = false) {
+    if (!event) return;
+    const eventId = event.getId();
+    const room = this.getRoom(event.getRoomId());
+    if (room?.hasPendingEvent(eventId)) {
+      throw new Error(`Cannot set read receipt to a pending event (${eventId})`);
+    }
+    return this.sendReceipt(event, receiptType, {}, unthreaded);
+  }
+
+  /**
+   * Set a marker to indicate the point in a room before which the user has read every
+   * event. This can be retrieved from room account data (the event type is `m.fully_read`)
+   * and displayed as a horizontal line in the timeline that is visually distinct to the
+   * position of the user's own read receipt.
+   * @param roomId - ID of the room that has been read
+   * @param rmEventId - ID of the event that has been read
+   * @param rrEvent - the event tracked by the read receipt. This is here for
+   * convenience because the RR and the RM are commonly updated at the same time as each
+   * other. The local echo of this receipt will be done if set. Optional.
+   * @param rpEvent - the m.read.private read receipt event for when we don't
+   * want other users to see the read receipts. This is experimental. Optional.
+   * @returns Promise which resolves: the empty object, `{}`.
+   */
+  async setRoomReadMarkers(roomId, rmEventId, rrEvent, rpEvent) {
+    const room = this.getRoom(roomId);
+    if (room?.hasPendingEvent(rmEventId)) {
+      throw new Error(`Cannot set read marker to a pending event (${rmEventId})`);
+    }
+
+    // Add the optional RR update, do local echo like `sendReceipt`
+    let rrEventId;
+    if (rrEvent) {
+      rrEventId = rrEvent.getId();
+      if (room?.hasPendingEvent(rrEventId)) {
+        throw new Error(`Cannot set read receipt to a pending event (${rrEventId})`);
+      }
+      room?.addLocalEchoReceipt(this.credentials.userId, rrEvent, ReceiptType.Read);
+    }
+
+    // Add the optional private RR update, do local echo like `sendReceipt`
+    let rpEventId;
+    if (rpEvent) {
+      rpEventId = rpEvent.getId();
+      if (room?.hasPendingEvent(rpEventId)) {
+        throw new Error(`Cannot set read receipt to a pending event (${rpEventId})`);
+      }
+      room?.addLocalEchoReceipt(this.credentials.userId, rpEvent, ReceiptType.ReadPrivate);
+    }
+    return await this.setRoomReadMarkersHttpRequest(roomId, rmEventId, rrEventId, rpEventId);
+  }
+
+  /**
+   * Declines a MatrixRTC notification.
+   *
+   * The decline is sent as a sticky event (MSC4354) keyed on the notification's event ID, so that the
+   * user's other devices stop notifying. If the server doesn't support sticky events, a regular event is
+   * sent instead. That one still counts as a decline for any device that receives it, but it isn't
+   * re-delivered after a gappy or initial sync the way a sticky event is, so a device that was offline
+   * when it was sent keeps notifying until the notification's lifetime elapses.
+   *
+   * @param roomId The room the notification was received in.
+   * @param notificationEventId The event ID of the notification being declined.
+   * @param stickyDurationMs How long (in milliseconds) the decline should stay sticky. Must not be smaller
+   * than the notification's `lifetime`, otherwise the notification can become valid again once the decline
+   * expires. Defaults to the maximum lifetime a notification may have.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+  async sendRtcDecline(roomId, notificationEventId, stickyDurationMs = RTC_NOTIFICATION_MAX_LIFETIME_MS) {
+    const content = {
+      "m.relates_to": {
+        event_id: notificationEventId,
+        rel_type: RelationType.Reference
+      },
+      "msc4354_sticky_key": notificationEventId
+    };
+    try {
+      return await this._unstable_sendStickyEvent(roomId, stickyDurationMs, null, EventType.RTCDecline, content);
+    } catch (error) {
+      if (!(error instanceof UnsupportedStickyEventsEndpointError)) throw error;
+      this.logger.debug("Server does not support sticky events, sending decline as a regular event");
+      return await this.sendEvent(roomId, EventType.RTCDecline, content);
+    }
+  }
+
+  /**
+   * Get a preview of the given URL as of (roughly) the given point in time,
+   * described as an object with OpenGraph keys and associated values.
+   * Attributes may be synthesized where actual OG metadata is lacking.
+   * Caches results to prevent hammering the server.
+   * @param url - The URL to get preview data for
+   * @param ts - The preferred point in time that the preview should
+   * describe (ms since epoch).  The preview returned will either be the most
+   * recent one preceding this timestamp if available, or failing that the next
+   * most recent available preview.
+   * @returns Promise which resolves: Object of OG metadata.
+   * @returns Rejects: with an error response.
+   * May return synthesized attributes if the URL lacked OG meta.
+   */
+  async getUrlPreview(url, ts) {
+    // bucket the timestamp to the nearest minute to prevent excessive spam to the server
+    // Surely 60-second accuracy is enough for anyone.
+    ts = Math.floor(ts / 60000) * 60000;
+    const parsed = new URL(url);
+    parsed.hash = ""; // strip the hash as it won't affect the preview
+    url = parsed.toString();
+    const key = ts + "_" + url;
+
+    // If there's already a request in flight (or we've handled it), return that instead.
+    if (key in this.urlPreviewCache) {
+      return this.urlPreviewCache[key];
+    }
+    const supportsNewEndpoint = await this.isVersionSupported("v1.11");
+    const resp = this.http.authedRequest(Method.Get, supportsNewEndpoint ? "/media/preview_url" : "/preview_url", {
+      url,
+      ts: ts.toString()
+    }, undefined, {
+      prefix: supportsNewEndpoint ? ClientPrefix.V1 : MediaPrefix.V3,
+      priority: "low"
+    });
+    // TODO: Expire the URL preview cache sometimes
+    this.urlPreviewCache[key] = resp;
+    return resp;
+  }
+
+  /**
+   * @returns Promise which resolves: to an empty object `{}`
+   * @returns Rejects: with an error response.
+   */
+  sendTyping(roomId, isTyping, timeoutMs) {
+    if (this.isGuest()) {
+      return Promise.resolve({}); // guests cannot send typing notifications so don't bother.
+    }
+    const path = utils.encodeUri("/rooms/$roomId/typing/$userId", {
+      $roomId: roomId,
+      $userId: this.getUserId()
+    });
+    const data = {
+      typing: isTyping
+    };
+    if (isTyping) {
+      data.timeout = timeoutMs ? timeoutMs : 20000;
+    }
+    return this.http.authedRequest(Method.Put, path, undefined, data);
+  }
+
+  /**
+   * Determines the history of room upgrades for a given room, as far as the
+   * client can see. Returns an array of Rooms where the first entry is the
+   * oldest and the last entry is the newest (likely current) room. If the
+   * provided room is not found, this returns an empty list. This works in
+   * both directions, looking for older and newer rooms of the given room.
+   * @param roomId - The room ID to search from
+   * @param verifyLinks - If true, the function will only return rooms
+   * which can be proven to be linked. For example, rooms which have a create
+   * event pointing to an old room which the client is not aware of or doesn't
+   * have a matching tombstone would not be returned.
+   * @param msc3946ProcessDynamicPredecessor - if true, look for
+   * m.room.predecessor state events as well as create events, and prefer
+   * predecessor events where they exist (MSC3946).
+   * @returns An array of rooms representing the upgrade
+   * history.
+   */
+  getRoomUpgradeHistory(roomId, verifyLinks = false, msc3946ProcessDynamicPredecessor = false) {
+    const currentRoom = this.getRoom(roomId);
+    if (!currentRoom) return [];
+    const before = this.findPredecessorRooms(currentRoom, verifyLinks, msc3946ProcessDynamicPredecessor);
+    const after = this.findSuccessorRooms(currentRoom, verifyLinks, msc3946ProcessDynamicPredecessor);
+    return [...before, currentRoom, ...after];
+  }
+  findPredecessorRooms(room, verifyLinks, msc3946ProcessDynamicPredecessor) {
+    const ret = [];
+    const seenRoomIDs = new Set([room.roomId]);
+
+    // Work backwards from newer to older rooms
+    let predecessorRoomId = room.findPredecessor(msc3946ProcessDynamicPredecessor)?.roomId;
+    while (predecessorRoomId !== null) {
+      if (predecessorRoomId) {
+        if (seenRoomIDs.has(predecessorRoomId)) break;
+        seenRoomIDs.add(predecessorRoomId);
+      }
+      const predecessorRoom = this.getRoom(predecessorRoomId);
+      if (predecessorRoom === null) {
+        break;
+      }
+      if (verifyLinks) {
+        const tombstone = predecessorRoom.currentState.getStateEvents(EventType.RoomTombstone, "");
+        if (!tombstone || tombstone.getContent()["replacement_room"] !== room.roomId) {
+          break;
+        }
+      }
+
+      // Insert at the front because we're working backwards from the currentRoom
+      ret.splice(0, 0, predecessorRoom);
+      room = predecessorRoom;
+      predecessorRoomId = room.findPredecessor(msc3946ProcessDynamicPredecessor)?.roomId;
+    }
+    return ret;
+  }
+  findSuccessorRooms(room, verifyLinks, msc3946ProcessDynamicPredecessor) {
+    const ret = [];
+
+    // Work forwards, looking at tombstone events
+    let tombstoneEvent = room.currentState.getStateEvents(EventType.RoomTombstone, "");
+    while (tombstoneEvent) {
+      const successorRoom = this.getRoom(tombstoneEvent.getContent()["replacement_room"]);
+      if (!successorRoom) break; // end of the chain
+      if (successorRoom.roomId === room.roomId) break; // Tombstone is referencing its own room
+
+      if (verifyLinks) {
+        const predecessorRoomId = successorRoom.findPredecessor(msc3946ProcessDynamicPredecessor)?.roomId;
+        if (!predecessorRoomId || predecessorRoomId !== room.roomId) {
+          break;
+        }
+      }
+
+      // Push to the end because we're looking forwards
+      ret.push(successorRoom);
+      const roomIds = new Set(ret.map(ref => ref.roomId));
+      if (roomIds.size < ret.length) {
+        // The last room added to the list introduced a previous roomId
+        // To avoid recursion, return the last rooms - 1
+        return ret.slice(0, ret.length - 1);
+      }
+
+      // Set the current room to the reference room so we know where we're at
+      room = successorRoom;
+      tombstoneEvent = room.currentState.getStateEvents(EventType.RoomTombstone, "");
+    }
+    return ret;
+  }
+
+  /**
+   * Send an invite to the given user to join the given room.
+   *
+   * @param roomId - The ID of the room to which the user should be invited.
+   * @param userId - The ID of the user that should be invited.
+   * @param opts - Optional reason object. For backwards compatibility, a string is also accepted, and will be interpreted as a reason.
+   *
+   * @returns An empty object.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+  async invite(roomId, userId, opts = {}) {
+    if (typeof opts != "object") {
+      opts = {
+        reason: opts
+      };
+    }
+    const historyVisibility = this.getRoom(roomId)?.getHistoryVisibility() ?? HistoryVisibility.Shared;
+    // We should only share room history if the *current* visibility allows it.
+    if ([HistoryVisibility.Invited, HistoryVisibility.Joined].includes(historyVisibility)) {
+      this.logger.debug("Not sharing message history as the room history visibility is currently unshared");
+    } else {
+      await this.cryptoBackend?.shareRoomHistoryWithUser(roomId, userId);
+    }
+    return await this.membershipChange(roomId, userId, KnownMembership.Invite, opts.reason);
+  }
+
+  /**
+   * Invite a user to a room based on their email address.
+   * @param roomId - The room to invite the user to.
+   * @param email - The email address to invite.
+   * @returns Promise which resolves: `{}` an empty object.
+   * @returns Rejects: with an error response.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+  inviteByEmail(roomId, email) {
+    return this.inviteByThreePid(roomId, "email", email);
+  }
+
+  /**
+   * Invite a user to a room based on a third-party identifier.
+   * @param roomId - The room to invite the user to.
+   * @param medium - The medium to invite the user e.g. "email".
+   * @param address - The address for the specified medium.
+   * @returns Promise which resolves: `{}` an empty object.
+   * @returns Rejects: with an error response.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+  async inviteByThreePid(roomId, medium, address) {
+    const path = utils.encodeUri("/rooms/$roomId/invite", {
+      $roomId: roomId
+    });
+    const identityServerUrl = this.getIdentityServerUrl(true);
+    if (!identityServerUrl) {
+      return Promise.reject(new MatrixError({
+        error: "No supplied identity server URL",
+        errcode: "ORG.MATRIX.JSSDK_MISSING_PARAM"
+      }));
+    }
+    const params = {
+      id_server: identityServerUrl,
+      medium: medium,
+      address: address
+    };
+    if (this.identityServer?.getAccessToken) {
+      const identityAccessToken = await this.identityServer.getAccessToken();
+      if (identityAccessToken) {
+        params["id_access_token"] = identityAccessToken;
+      }
+    }
+    return this.http.authedRequest(Method.Post, path, undefined, params);
+  }
+
+  /**
+   * @returns Promise which resolves: `{}` an empty object.
+   * @returns Rejects: with an error response.
+   */
+  leave(roomId) {
+    return this.membershipChange(roomId, undefined, KnownMembership.Leave);
+  }
+
+  /**
+   * Leaves all rooms in the chain of room upgrades based on the given room. By
+   * default, this will leave all the previous and upgraded rooms, including the
+   * given room. To only leave the given room and any previous rooms, keeping the
+   * upgraded (modern) rooms untouched supply `false` to `includeFuture`.
+   * @param roomId - The room ID to start leaving at
+   * @param includeFuture - If true, the whole chain (past and future) of
+   * upgraded rooms will be left.
+   * @returns Promise which resolves when completed with an object keyed
+   * by room ID and value of the error encountered when leaving or null.
+   */
+  leaveRoomChain(roomId, includeFuture = true) {
+    const upgradeHistory = this.getRoomUpgradeHistory(roomId, true);
+    let eligibleToLeave = upgradeHistory;
+    if (!includeFuture) {
+      eligibleToLeave = [];
+      for (const room of upgradeHistory) {
+        eligibleToLeave.push(room);
+        if (room.roomId === roomId) {
+          break;
+        }
+      }
+    }
+    const populationResults = {};
+    const promises = [];
+    const doLeave = roomId => {
+      return this.leave(roomId).then(() => {
+        delete populationResults[roomId];
+      }).catch(err => {
+        // suppress error
+        populationResults[roomId] = err;
+      });
+    };
+    for (const room of eligibleToLeave) {
+      promises.push(doLeave(room.roomId));
+    }
+    return Promise.all(promises).then(() => populationResults);
+  }
+
+  /**
+   * @param reason - Optional.
+   * @returns Promise which resolves: TODO
+   * @returns Rejects: with an error response.
+   */
+  ban(roomId, userId, reason) {
+    return this.membershipChange(roomId, userId, KnownMembership.Ban, reason);
+  }
+
+  /**
+   * @param deleteRoom - True to delete the room from the store on success.
+   * Default: true.
+   * @returns Promise which resolves: `{}` an empty object.
+   * @returns Rejects: with an error response.
+   */
+  async forget(roomId, deleteRoom = true) {
+    // API returns an empty object
+    const path = utils.encodeUri("/rooms/$room_id/forget", {
+      $room_id: roomId
+    });
+    const response = await this.http.authedRequest(Method.Post, path);
+    if (deleteRoom) {
+      this.store.getRoom(roomId)?.dispose();
+      this.store.removeRoom(roomId);
+      this.emit(ClientEvent.DeleteRoom, roomId);
+    }
+    return response;
+  }
+
+  /**
+   * @returns Promise which resolves: Object (currently empty)
+   * @returns Rejects: with an error response.
+   */
+  unban(roomId, userId) {
+    // unbanning != set their state to leave: this used to be
+    // the case, but was then changed so that leaving was always
+    // a revoking of privilege, otherwise two people racing to
+    // kick / ban someone could end up banning and then un-banning
+    // them.
+    const path = utils.encodeUri("/rooms/$roomId/unban", {
+      $roomId: roomId
+    });
+    const data = {
+      user_id: userId
+    };
+    return this.http.authedRequest(Method.Post, path, undefined, data);
+  }
+
+  /**
+   * @param reason - Optional.
+   * @returns Promise which resolves: `{}` an empty object.
+   * @returns Rejects: with an error response.
+   */
+  kick(roomId, userId, reason) {
+    const path = utils.encodeUri("/rooms/$roomId/kick", {
+      $roomId: roomId
+    });
+    const data = {
+      user_id: userId,
+      reason: reason
+    };
+    return this.http.authedRequest(Method.Post, path, undefined, data);
+  }
+  membershipChange(roomId, userId, membership, reason) {
+    // API returns an empty object
+    const path = utils.encodeUri("/rooms/$room_id/$membership", {
+      $room_id: roomId,
+      $membership: membership
+    });
+    return this.http.authedRequest(Method.Post, path, undefined, {
+      user_id: userId,
+      // may be undefined e.g. on leave
+      reason: reason
+    });
+  }
+
+  /**
+   * Obtain a dict of actions which should be performed for this event according
+   * to the push rules for this user.  Caches the dict on the event.
+   * @param event - The event to get push actions for.
+   * @param forceRecalculate - forces to recalculate actions for an event
+   * Useful when an event just got decrypted
+   * @returns A dict of actions to perform.
+   */
+  getPushActionsForEvent(event, forceRecalculate = false) {
+    if (!event.getPushActions() || forceRecalculate) {
+      const {
+        actions,
+        rule
+      } = this.pushProcessor.actionsAndRuleForEvent(event);
+      event.setPushDetails(actions, rule);
+    }
+    return event.getPushActions();
+  }
+
+  /**
+   * Obtain a dict of actions which should be performed for this event according
+   * to the push rules for this user.  Caches the dict on the event.
+   * @param event - The event to get push actions for.
+   * @param forceRecalculate - forces to recalculate actions for an event
+   * Useful when an event just got decrypted
+   * @returns A dict of actions to perform.
+   */
+  getPushDetailsForEvent(event, forceRecalculate = false) {
+    if (!event.getPushDetails() || forceRecalculate) {
+      const {
+        actions,
+        rule
+      } = this.pushProcessor.actionsAndRuleForEvent(event);
+      event.setPushDetails(actions, rule);
+    }
+    return event.getPushDetails();
+  }
+
+  /**
+   * @param info - The kind of info to set (e.g. 'avatar_url')
+   * @param data - The JSON object to set.
+   * @returns
+   * @returns Rejects: with an error response.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+
+  setProfileInfo(info, data) {
+    const path = utils.encodeUri("/profile/$userId/$info", {
+      $userId: this.credentials.userId,
+      $info: info
+    });
+    return this.http.authedRequest(Method.Put, path, undefined, data);
+  }
+
+  /**
+   * @returns Promise which resolves: `{}` an empty object.
+   * @returns Rejects: with an error response.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+  async setDisplayName(name) {
+    const prom = await this.setProfileInfo("displayname", {
+      displayname: name
+    });
+    // XXX: synthesise a profile update for ourselves because Synapse is broken and won't
+    const user = this.getUser(this.getUserId());
+    if (user) {
+      user.displayName = name;
+      user.emit(UserEvent.DisplayName, user.events.presence, user);
+    }
+    return prom;
+  }
+
+  /**
+   * @returns Promise which resolves: `{}` an empty object.
+   * @returns Rejects: with an error response.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+  async setAvatarUrl(url) {
+    const prom = await this.setProfileInfo("avatar_url", {
+      avatar_url: url
+    });
+    // XXX: synthesise a profile update for ourselves because Synapse is broken and won't
+    const user = this.getUser(this.getUserId());
+    if (user) {
+      user.avatarUrl = url;
+      user.emit(UserEvent.AvatarUrl, user.events.presence, user);
+    }
+    return prom;
+  }
+
+  /**
+   * Turn an MXC URL into an HTTP one. <strong>This method is experimental and
+   * may change.</strong>
+   * @param mxcUrl - The MXC URL
+   * @param width - The desired width of the thumbnail.
+   * @param height - The desired height of the thumbnail.
+   * @param resizeMethod - The thumbnail resize method to use, either
+   * "crop" or "scale".
+   * @param allowDirectLinks - If true, return any non-mxc URLs
+   * directly. Fetching such URLs will leak information about the user to
+   * anyone they share a room with. If false, will return null for such URLs.
+   * @param allowRedirects - If true, the caller supports the URL being 307 or
+   * 308 redirected to another resource upon request. If false, redirects
+   * are not expected. Implied `true` when `useAuthentication` is `true`.
+   * @param useAuthentication - If true, the caller supports authenticated
+   * media and wants an authentication-required URL. Note that server support
+   * for authenticated media will *not* be checked - it is the caller's responsibility
+   * to do so before calling this function. Note also that `useAuthentication`
+   * implies `allowRedirects`. Defaults to false (unauthenticated endpoints).
+   * @returns the avatar URL or null.
+   */
+  mxcUrlToHttp(mxcUrl, width, height, resizeMethod, allowDirectLinks, allowRedirects, useAuthentication) {
+    return getHttpUriForMxc(this.baseUrl, mxcUrl, width, height, resizeMethod, allowDirectLinks, allowRedirects, useAuthentication);
+  }
+
+  /**
+   * Specify the set_presence value to be used for subsequent calls to the Sync API.
+   * This has an advantage over calls to the PUT /presence API in that it
+   * doesn't clobber status_msg set by other devices.
+   * @param presence - the presence to specify to set_presence of sync calls
+   */
+  async setSyncPresence(presence) {
+    this.syncApi?.setPresence(presence);
+  }
+
+  /**
+   * @param opts - Options to apply
+   * @returns Promise which resolves
+   * @returns Rejects: with an error response.
+   * @throws If 'presence' isn't a valid presence enum value.
+   */
+  async setPresence(opts) {
+    const path = utils.encodeUri("/presence/$userId/status", {
+      $userId: this.credentials.userId
+    });
+    const validStates = ["offline", "online", "unavailable"];
+    if (validStates.indexOf(opts.presence) === -1) {
+      throw new Error("Bad presence value: " + opts.presence);
+    }
+    await this.http.authedRequest(Method.Put, path, undefined, opts);
+  }
+
+  /**
+   * @param userId - The user to get presence for
+   * @returns Promise which resolves: The presence state for this user.
+   * @returns Rejects: with an error response.
+   */
+  getPresence(userId) {
+    const path = utils.encodeUri("/presence/$userId/status", {
+      $userId: userId
+    });
+    return this.http.authedRequest(Method.Get, path);
+  }
+
+  /**
+   * Retrieve older messages from the given room and put them in the timeline.
+   *
+   * If this is called multiple times whilst a request is ongoing, the <i>same</i>
+   * Promise will be returned. If there was a problem requesting scrollback, there
+   * will be a small delay before another request can be made (to prevent tight-looping
+   * when there is no connection).
+   *
+   * @param room - The room to get older messages in.
+   * @param limit - Optional. The maximum number of previous events to
+   * pull in. Default: 30.
+   * @returns Promise which resolves: Room. If you are at the beginning
+   * of the timeline, `Room.oldState.paginationToken` will be
+   * `null`.
+   * @returns Rejects: with an error response.
+   */
+  scrollback(room, limit = 30) {
+    let timeToWaitMs = 0;
+    let info = this.ongoingScrollbacks[room.roomId] || {};
+    if (info.promise) {
+      return info.promise;
+    } else if (info.errorTs) {
+      const timeWaitedMs = Date.now() - info.errorTs;
+      timeToWaitMs = Math.max(SCROLLBACK_DELAY_MS - timeWaitedMs, 0);
+    }
+    if (room.oldState.paginationToken === null) {
+      return Promise.resolve(room); // already at the start.
+    }
+    // attempt to grab more events from the store first
+    const numAdded = this.store.scrollback(room, limit).length;
+    if (numAdded === limit) {
+      // store contained everything we needed.
+      return Promise.resolve(room);
+    }
+    // reduce the required number of events appropriately
+    limit = limit - numAdded;
+    const promise = new Promise((resolve, reject) => {
+      // wait for a time before doing this request
+      // (which may be 0 in order not to special case the code paths)
+      sleep(timeToWaitMs).then(() => {
+        return this.createMessagesRequest(room.roomId, room.oldState.paginationToken, limit, Direction.Backward);
+      }).then(res => {
+        const matrixEvents = res.chunk.map(this.getEventMapper());
+        if (res.state) {
+          const stateEvents = res.state.map(this.getEventMapper());
+          room.currentState.setUnknownStateEvents(stateEvents);
+        }
+        const [timelineEvents, threadedEvents, unknownRelations] = room.partitionThreadedEvents(matrixEvents);
+        this.processAggregatedTimelineEvents(room, timelineEvents);
+        room.addEventsToTimeline(timelineEvents, true, true, room.getLiveTimeline());
+        this.processThreadEvents(room, threadedEvents, true);
+        unknownRelations.forEach(event => room.relations.aggregateChildEvent(event));
+        room.oldState.paginationToken = res.end ?? null;
+        if (res.chunk.length === 0) {
+          room.oldState.paginationToken = null;
+        }
+        this.store.storeEvents(room, matrixEvents, res.end ?? null, true);
+        delete this.ongoingScrollbacks[room.roomId];
+        resolve(room);
+      }).catch(err => {
+        this.ongoingScrollbacks[room.roomId] = {
+          errorTs: Date.now()
+        };
+        reject(err);
+      });
+    });
+    info = {
+      promise
+    };
+    this.ongoingScrollbacks[room.roomId] = info;
+    return promise;
+  }
+  getEventMapper(options) {
+    return eventMapperFor(this, options || {});
+  }
+
+  /**
+   * Calls the `/context` API for the given room ID & event ID.
+   * Returns the response, with `event` asserted and all optional arrays defaulted to an empty array.
+   * @param roomId - the room ID to request a context for
+   * @param eventId - the event ID to request a context for
+   * @throws if `event` in the response is missing
+   * @private
+   */
+  async getEventContext(roomId, eventId) {
+    const path = utils.encodeUri("/rooms/$roomId/context/$eventId", {
+      $roomId: roomId,
+      $eventId: eventId
+    });
+    const params = {
+      limit: "0"
+    };
+    if (this.clientOpts?.lazyLoadMembers) {
+      params.filter = JSON.stringify(Filter.LAZY_LOADING_MESSAGES_FILTER);
+    }
+
+    // TODO: we should implement a backoff (as per scrollback()) to deal more nicely with HTTP errors.
+    const res = await this.http.authedRequest(Method.Get, path, params);
+    if (res.event) {
+      return {
+        start: res.start,
+        end: res.end,
+        event: res.event,
+        events_after: res.events_after ?? [],
+        events_before: res.events_before ?? [],
+        state: res.state ?? []
+      };
+    }
+    throw new Error("'event' not in '/context' result - homeserver too old?");
+  }
+
+  /**
+   * Get an EventTimeline for the given event
+   *
+   * <p>If the EventTimelineSet object already has the given event in its store, the
+   * corresponding timeline will be returned. Otherwise, a /context request is
+   * made, and used to construct an EventTimeline.
+   * If the event does not belong to this EventTimelineSet then undefined will be returned.
+   *
+   * @param timelineSet -  The timelineSet to look for the event in, must be bound to a room
+   * @param eventId -  The ID of the event to look for
+   *
+   * @returns Promise which resolves:
+   *    {@link EventTimeline} including the given event
+   */
+  async getEventTimeline(timelineSet, eventId) {
+    // don't allow any timeline support unless it's been enabled.
+    if (!this.timelineSupport) {
+      throw new Error("timeline support is disabled. Set the 'timelineSupport'" + " parameter to true when creating MatrixClient to enable it.");
+    }
+    if (!timelineSet?.room) {
+      throw new Error("getEventTimeline only supports room timelines");
+    }
+    if (timelineSet.getTimelineForEvent(eventId)) {
+      return timelineSet.getTimelineForEvent(eventId);
+    }
+    if (timelineSet.thread && this.supportsThreads()) {
+      return (await this.getThreadTimeline(timelineSet, eventId)) ?? null;
+    }
+    const res = await this.getEventContext(timelineSet.room.roomId, eventId);
+
+    // by the time the request completes, the event might have ended up in the timeline.
+    if (timelineSet.getTimelineForEvent(eventId)) {
+      return timelineSet.getTimelineForEvent(eventId);
+    }
+    const mapper = this.getEventMapper();
+    const event = mapper(res.event);
+    if (event.isRelation(THREAD_RELATION_TYPE.name)) {
+      this.logger.warn("Tried loading a regular timeline at the position of a thread event");
+      return null;
+    }
+    const events = [
+    // Order events from most recent to oldest (reverse-chronological).
+    // We start with the last event, since that's the point at which we have known state.
+    // events_after is already backwards; events_before is forwards.
+    ...res.events_after.reverse().map(mapper), event, ...res.events_before.map(mapper)];
+
+    // Here we handle non-thread timelines only, but still process any thread events to populate thread summaries.
+    let timeline = timelineSet.getTimelineForEvent(events[0].getId());
+    if (timeline) {
+      timeline.getState(EventTimeline.BACKWARDS).setUnknownStateEvents(res.state.map(mapper));
+    } else {
+      timeline = timelineSet.addTimeline();
+      timeline.initialiseState(res.state.map(mapper));
+      timeline.getState(EventTimeline.FORWARDS).paginationToken = res.end ?? null;
+    }
+    const [timelineEvents, threadedEvents, unknownRelations] = timelineSet.room.partitionThreadedEvents(events);
+    timelineSet.addEventsToTimeline(timelineEvents, true, false, timeline, res.start);
+    // The target event is not in a thread but process the contextual events, so we can show any threads around it.
+    this.processThreadEvents(timelineSet.room, threadedEvents, true);
+    this.processAggregatedTimelineEvents(timelineSet.room, timelineEvents);
+    unknownRelations.forEach(event => timelineSet.relations.aggregateChildEvent(event));
+
+    // There is no guarantee that the event ended up in "timeline" (we might have switched to a neighbouring
+    // timeline) - so check the room's index again. On the other hand, there's no guarantee the event ended up
+    // anywhere, if it was later redacted, so we just return the timeline we first thought of.
+    return timelineSet.getTimelineForEvent(eventId) ?? timelineSet.room.findThreadForEvent(event)?.liveTimeline ??
+    // for Threads degraded support
+    timeline;
+  }
+  async getThreadTimeline(timelineSet, eventId) {
+    if (!this.supportsThreads()) {
+      throw new Error("could not get thread timeline: no client support");
+    }
+    if (!timelineSet.room) {
+      throw new Error("could not get thread timeline: not a room timeline");
+    }
+    if (!timelineSet.thread) {
+      throw new Error("could not get thread timeline: not a thread timeline");
+    }
+    const res = await this.getEventContext(timelineSet.room.roomId, eventId);
+    const mapper = this.getEventMapper();
+    const event = mapper(res.event);
+    if (!timelineSet.canContain(event)) {
+      return undefined;
+    }
+    const recurse = this.canSupport.get(Feature.RelationsRecursion) !== ServerSupport.Unsupported;
+    if (Thread.hasServerSideSupport) {
+      if (Thread.hasServerSideFwdPaginationSupport) {
+        if (!timelineSet.thread) {
+          throw new Error("could not get thread timeline: not a thread timeline");
+        }
+        const thread = timelineSet.thread;
+        const resOlder = await this.fetchRelations(timelineSet.room.roomId, thread.id, null, null, {
+          dir: Direction.Backward,
+          from: res.start,
+          recurse: recurse || undefined
+        });
+        const resNewer = await this.fetchRelations(timelineSet.room.roomId, thread.id, null, null, {
+          dir: Direction.Forward,
+          from: res.end,
+          recurse: recurse || undefined
+        });
+        const events = [
+        // Order events from most recent to oldest (reverse-chronological).
+        // We start with the last event, since that's the point at which we have known state.
+        // events_after is already backwards; events_before is forwards.
+        ...resNewer.chunk.reverse().filter(getRelationsThreadFilter(thread.id)).map(mapper), event, ...resOlder.chunk.filter(getRelationsThreadFilter(thread.id)).map(mapper)];
+        for (const event of events) {
+          await timelineSet.thread?.processEvent(event);
+        }
+
+        // Here we handle non-thread timelines only, but still process any thread events to populate thread summaries.
+        let timeline = timelineSet.getTimelineForEvent(event.getId());
+        if (timeline) {
+          timeline.getState(EventTimeline.BACKWARDS).setUnknownStateEvents(res.state.map(mapper));
+        } else {
+          timeline = timelineSet.addTimeline();
+          timeline.initialiseState(res.state.map(mapper));
+        }
+        timelineSet.addEventsToTimeline(events, true, false, timeline, resNewer.next_batch);
+        if (!resOlder.next_batch) {
+          const originalEvent = await this.fetchRoomEvent(timelineSet.room.roomId, thread.id);
+          timelineSet.addEventsToTimeline([mapper(originalEvent)], true, false, timeline, null);
+        }
+        timeline.setPaginationToken(resOlder.next_batch ?? null, Direction.Backward);
+        timeline.setPaginationToken(resNewer.next_batch ?? null, Direction.Forward);
+        this.processAggregatedTimelineEvents(timelineSet.room, events);
+
+        // There is no guarantee that the event ended up in "timeline" (we might have switched to a neighbouring
+        // timeline) - so check the room's index again. On the other hand, there's no guarantee the event ended up
+        // anywhere, if it was later redacted, so we just return the timeline we first thought of.
+        return timelineSet.getTimelineForEvent(eventId) ?? timeline;
+      } else {
+        // Where the event is a thread reply (not a root) and running in MSC-enabled mode the Thread timeline only
+        // functions contiguously, so we have to jump through some hoops to get our target event in it.
+        // XXX: workaround for https://github.com/vector-im/element-meta/issues/150
+
+        const thread = timelineSet.thread;
+        const resOlder = await this.fetchRelations(timelineSet.room.roomId, thread.id, THREAD_RELATION_TYPE.name, null, {
+          dir: Direction.Backward,
+          from: res.start,
+          recurse: recurse || undefined
+        });
+        const eventsNewer = [];
+        let nextBatch = res.end;
+        while (nextBatch) {
+          const resNewer = await this.fetchRelations(timelineSet.room.roomId, thread.id, THREAD_RELATION_TYPE.name, null, {
+            dir: Direction.Forward,
+            from: nextBatch,
+            recurse: recurse || undefined
+          });
+          nextBatch = resNewer.next_batch;
+          eventsNewer.push(...resNewer.chunk);
+        }
+        const events = [
+        // Order events from most recent to oldest (reverse-chronological).
+        // We start with the last event, since that's the point at which we have known state.
+        // events_after is already backwards; events_before is forwards.
+        ...eventsNewer.reverse().map(mapper), event, ...resOlder.chunk.map(mapper)];
+        for (const event of events) {
+          await timelineSet.thread?.processEvent(event);
+        }
+
+        // Here we handle non-thread timelines only, but still process any thread events to populate thread
+        // summaries.
+        const timeline = timelineSet.getLiveTimeline();
+        timeline.getState(EventTimeline.BACKWARDS).setUnknownStateEvents(res.state.map(mapper));
+        timelineSet.addEventsToTimeline(events, true, false, timeline, null);
+        if (!resOlder.next_batch) {
+          const originalEvent = await this.fetchRoomEvent(timelineSet.room.roomId, thread.id);
+          timelineSet.addEventsToTimeline([mapper(originalEvent)], true, false, timeline, null);
+        }
+        timeline.setPaginationToken(resOlder.next_batch ?? null, Direction.Backward);
+        timeline.setPaginationToken(null, Direction.Forward);
+        this.processAggregatedTimelineEvents(timelineSet.room, events);
+        return timeline;
+      }
+    }
+  }
+
+  /**
+   * Get an EventTimeline for the latest events in the room. This will just
+   * call `/messages` to get the latest message in the room, then use
+   * `client.getEventTimeline(...)` to construct a new timeline from it.
+   *
+   * @param timelineSet -  The timelineSet to find or add the timeline to
+   *
+   * @returns Promise which resolves:
+   *    {@link EventTimeline} timeline with the latest events in the room
+   */
+  async getLatestTimeline(timelineSet) {
+    // don't allow any timeline support unless it's been enabled.
+    if (!this.timelineSupport) {
+      throw new Error("timeline support is disabled. Set the 'timelineSupport'" + " parameter to true when creating MatrixClient to enable it.");
+    }
+    if (!timelineSet.room) {
+      throw new Error("getLatestTimeline only supports room timelines");
+    }
+    let event;
+    if (timelineSet.threadListType !== null) {
+      const res = await this.createThreadListMessagesRequest(timelineSet.room.roomId, null, 1, Direction.Backward, timelineSet.threadListType, timelineSet.getFilter());
+      event = res.chunk?.[0];
+    } else if (timelineSet.thread && Thread.hasServerSideSupport) {
+      const recurse = this.canSupport.get(Feature.RelationsRecursion) !== ServerSupport.Unsupported;
+      const res = await this.fetchRelations(timelineSet.room.roomId, timelineSet.thread.id, THREAD_RELATION_TYPE.name, null, {
+        dir: Direction.Backward,
+        limit: 1,
+        recurse: recurse || undefined
+      });
+      event = res.chunk?.[0];
+    } else {
+      const messagesPath = utils.encodeUri("/rooms/$roomId/messages", {
+        $roomId: timelineSet.room.roomId
+      });
+      const params = {
+        dir: "b"
+      };
+      if (this.clientOpts?.lazyLoadMembers) {
+        params.filter = JSON.stringify(Filter.LAZY_LOADING_MESSAGES_FILTER);
+      }
+      const res = await this.http.authedRequest(Method.Get, messagesPath, params);
+      event = res.chunk?.[0];
+    }
+    if (!event) {
+      throw new Error("No message returned when trying to construct getLatestTimeline");
+    }
+    return this.getEventTimeline(timelineSet, event.event_id);
+  }
+
+  /**
+   * Makes a request to /messages with the appropriate lazy loading filter set.
+   * XXX: if we do get rid of scrollback (as it's not used at the moment),
+   * we could inline this method again in paginateEventTimeline as that would
+   * then be the only call-site
+   * @param limit - the maximum amount of events the retrieve
+   * @param dir - 'f' or 'b'
+   * @param timelineFilter - the timeline filter to pass
+   */
+  // XXX: Intended private, used in code.
+  createMessagesRequest(roomId, fromToken, limit = 30, dir, timelineFilter) {
+    const path = utils.encodeUri("/rooms/$roomId/messages", {
+      $roomId: roomId
+    });
+    const params = {
+      limit: limit.toString(),
+      dir: dir
+    };
+    if (fromToken) {
+      params.from = fromToken;
+    }
+    let filter = null;
+    if (this.clientOpts?.lazyLoadMembers) {
+      // create a shallow copy of LAZY_LOADING_MESSAGES_FILTER,
+      // so the timelineFilter doesn't get written into it below
+      filter = Object.assign({}, Filter.LAZY_LOADING_MESSAGES_FILTER);
+    }
+    if (timelineFilter) {
+      // XXX: it's horrific that /messages' filter parameter doesn't match
+      // /sync's one - see https://matrix.org/jira/browse/SPEC-451
+      filter = filter || {};
+      Object.assign(filter, timelineFilter.getRoomTimelineFilterComponent()?.toJSON());
+    }
+    if (filter) {
+      params.filter = JSON.stringify(filter);
+    }
+    return this.http.authedRequest(Method.Get, path, params);
+  }
+
+  /**
+   * Makes a request to /messages with the appropriate lazy loading filter set.
+   * XXX: if we do get rid of scrollback (as it's not used at the moment),
+   * we could inline this method again in paginateEventTimeline as that would
+   * then be the only call-site
+   * @param limit - the maximum amount of events the retrieve
+   * @param dir - 'f' or 'b'
+   * @param timelineFilter - the timeline filter to pass
+   */
+  // XXX: Intended private, used by room.fetchRoomThreads
+  createThreadListMessagesRequest(roomId, fromToken, limit = 30, dir = Direction.Backward, threadListType = ThreadFilterType.All, timelineFilter) {
+    const path = utils.encodeUri("/rooms/$roomId/threads", {
+      $roomId: roomId
+    });
+    const params = {
+      limit: limit.toString(),
+      dir: dir,
+      include: threadFilterTypeToFilter(threadListType)
+    };
+    if (fromToken) {
+      params.from = fromToken;
+    }
+    let filter = {};
+    if (this.clientOpts?.lazyLoadMembers) {
+      // create a shallow copy of LAZY_LOADING_MESSAGES_FILTER,
+      // so the timelineFilter doesn't get written into it below
+      filter = _objectSpread({}, Filter.LAZY_LOADING_MESSAGES_FILTER);
+    }
+    if (timelineFilter) {
+      // XXX: it's horrific that /messages' filter parameter doesn't match
+      // /sync's one - see https://matrix.org/jira/browse/SPEC-451
+      filter = _objectSpread(_objectSpread({}, filter), timelineFilter.getRoomTimelineFilterComponent()?.toJSON());
+    }
+    if (Object.keys(filter).length) {
+      params.filter = JSON.stringify(filter);
+    }
+    const opts = {
+      prefix: Thread.hasServerSideListSupport === FeatureSupport.Stable ? ClientPrefix.V1 : "/_matrix/client/unstable/org.matrix.msc3856"
+    };
+    return this.http.authedRequest(Method.Get, path, params, undefined, opts).then(res => _objectSpread(_objectSpread({}, res), {}, {
+      chunk: res.chunk?.reverse(),
+      start: res.prev_batch,
+      end: res.next_batch
+    }));
+  }
+
+  /**
+   * Take an EventTimeline, and back/forward-fill results.
+   *
+   * @param eventTimeline - timeline object to be updated
+   *
+   * @returns Promise which resolves to a boolean: false if there are no
+   *    events and we reached either end of the timeline; else true.
+   */
+  paginateEventTimeline(eventTimeline, opts) {
+    const isNotifTimeline = eventTimeline.getTimelineSet() === this.notifTimelineSet;
+    const room = this.getRoom(eventTimeline.getRoomId());
+    const threadListType = eventTimeline.getTimelineSet().threadListType;
+    const thread = eventTimeline.getTimelineSet().thread;
+
+    // TODO: we should implement a backoff (as per scrollback()) to deal more
+    // nicely with HTTP errors.
+    opts = opts || {};
+    const backwards = opts.backwards || false;
+    if (isNotifTimeline) {
+      if (!backwards) {
+        throw new Error("paginateNotifTimeline can only paginate backwards");
+      }
+    }
+    const dir = backwards ? EventTimeline.BACKWARDS : EventTimeline.FORWARDS;
+    const token = eventTimeline.getPaginationToken(dir);
+    const pendingRequest = eventTimeline.paginationRequests[dir];
+    if (pendingRequest) {
+      // already a request in progress - return the existing promise
+      return pendingRequest;
+    }
+    let path;
+    let params;
+    let promise;
+    if (isNotifTimeline) {
+      path = "/notifications";
+      params = {
+        limit: (opts.limit ?? 30).toString(),
+        only: "highlight"
+      };
+      if (token && token !== "end") {
+        params.from = token;
+      }
+      promise = this.http.authedRequest(Method.Get, path, params).then(async res => {
+        const token = res.next_token;
+        const matrixEvents = [];
+        res.notifications = res.notifications.filter(noUnsafeEventProps);
+        for (let i = 0; i < res.notifications.length; i++) {
+          const notification = res.notifications[i];
+          const event = this.getEventMapper()(notification.event);
+
+          // @TODO(kerrya) reprocessing every notification is ugly
+          // remove if we get server MSC3994 support
+          this.getPushDetailsForEvent(event, true);
+          event.event.room_id = notification.room_id; // XXX: gutwrenching
+          matrixEvents[i] = event;
+        }
+
+        // No need to partition events for threads here, everything lives
+        // in the notification timeline set
+        const timelineSet = eventTimeline.getTimelineSet();
+        timelineSet.addEventsToTimeline(matrixEvents, backwards, false, eventTimeline, token);
+        this.processAggregatedTimelineEvents(timelineSet.room, matrixEvents);
+
+        // if we've hit the end of the timeline, we need to stop trying to
+        // paginate. We need to keep the 'forwards' token though, to make sure
+        // we can recover from gappy syncs.
+        if (backwards && !res.next_token) {
+          eventTimeline.setPaginationToken(null, dir);
+        }
+        return Boolean(res.next_token);
+      }).finally(() => {
+        eventTimeline.paginationRequests[dir] = null;
+      });
+      eventTimeline.paginationRequests[dir] = promise;
+    } else if (threadListType !== null) {
+      if (!room) {
+        throw new Error("Unknown room " + eventTimeline.getRoomId());
+      }
+      if (!Thread.hasServerSideFwdPaginationSupport && dir === Direction.Forward) {
+        throw new Error("Cannot paginate threads forwards without server-side support for MSC 3715");
+      }
+      promise = this.createThreadListMessagesRequest(eventTimeline.getRoomId(), token, opts.limit, dir, threadListType, eventTimeline.getFilter()).then(res => {
+        if (res.state) {
+          const roomState = eventTimeline.getState(dir);
+          const stateEvents = res.state.filter(noUnsafeEventProps).map(this.getEventMapper());
+          roomState.setUnknownStateEvents(stateEvents);
+        }
+        const token = res.end;
+        const matrixEvents = res.chunk.filter(noUnsafeEventProps).map(this.getEventMapper());
+        const timelineSet = eventTimeline.getTimelineSet();
+        timelineSet.addEventsToTimeline(matrixEvents, backwards, false, eventTimeline, token);
+        this.processAggregatedTimelineEvents(room, matrixEvents);
+        this.processThreadRoots(room, matrixEvents, backwards);
+
+        // if we've hit the end of the timeline, we need to stop trying to
+        // paginate. We need to keep the 'forwards' token though, to make sure
+        // we can recover from gappy syncs.
+        if (backwards && res.end == res.start) {
+          eventTimeline.setPaginationToken(null, dir);
+        }
+        return res.end !== res.start;
+      }).finally(() => {
+        eventTimeline.paginationRequests[dir] = null;
+      });
+      eventTimeline.paginationRequests[dir] = promise;
+    } else if (thread) {
+      const room = this.getRoom(eventTimeline.getRoomId() ?? undefined);
+      if (!room) {
+        throw new Error("Unknown room " + eventTimeline.getRoomId());
+      }
+      const recurse = this.canSupport.get(Feature.RelationsRecursion) !== ServerSupport.Unsupported;
+      promise = this.fetchRelations(eventTimeline.getRoomId() ?? "", thread.id, null, null, {
+        dir,
+        limit: opts.limit,
+        from: token ?? undefined,
+        recurse: recurse || undefined
+      }).then(async res => {
+        const mapper = this.getEventMapper();
+        const matrixEvents = res.chunk.filter(noUnsafeEventProps).filter(getRelationsThreadFilter(thread.id)).map(mapper);
+
+        // Process latest events first
+        for (const event of matrixEvents.slice().reverse()) {
+          await thread?.processEvent(event);
+          const sender = event.getSender();
+          if (!backwards || thread?.getEventReadUpTo(sender) === null) {
+            room.addLocalEchoReceipt(sender, event, ReceiptType.Read);
+          }
+        }
+        const newToken = res.next_batch;
+        const timelineSet = eventTimeline.getTimelineSet();
+        timelineSet.addEventsToTimeline(matrixEvents, backwards, false, eventTimeline, newToken ?? null);
+        if (!newToken && backwards) {
+          const originalEvent = thread.rootEvent ?? mapper(await this.fetchRoomEvent(eventTimeline.getRoomId() ?? "", thread.id));
+          timelineSet.addEventsToTimeline([originalEvent], true, false, eventTimeline, null);
+        }
+        this.processAggregatedTimelineEvents(timelineSet.room, matrixEvents);
+
+        // if we've hit the end of the timeline, we need to stop trying to
+        // paginate. We need to keep the 'forwards' token though, to make sure
+        // we can recover from gappy syncs.
+        if (backwards && !newToken) {
+          eventTimeline.setPaginationToken(null, dir);
+        }
+        return Boolean(newToken);
+      }).finally(() => {
+        eventTimeline.paginationRequests[dir] = null;
+      });
+      eventTimeline.paginationRequests[dir] = promise;
+    } else {
+      if (!room) {
+        throw new Error("Unknown room " + eventTimeline.getRoomId());
+      }
+      promise = this.createMessagesRequest(eventTimeline.getRoomId(), token, opts.limit, dir, eventTimeline.getFilter()).then(res => {
+        if (res.state) {
+          const roomState = eventTimeline.getState(dir);
+          const stateEvents = res.state.filter(noUnsafeEventProps).map(this.getEventMapper());
+          roomState.setUnknownStateEvents(stateEvents);
+        }
+        const token = res.end;
+        const matrixEvents = res.chunk.filter(noUnsafeEventProps).map(this.getEventMapper());
+        const timelineSet = eventTimeline.getTimelineSet();
+        const [timelineEvents,, unknownRelations] = room.partitionThreadedEvents(matrixEvents);
+        timelineSet.addEventsToTimeline(timelineEvents, backwards, false, eventTimeline, token);
+        this.processAggregatedTimelineEvents(room, timelineEvents);
+        this.processThreadRoots(room, timelineEvents.filter(it => it.getServerAggregatedRelation(THREAD_RELATION_TYPE.name)), false);
+        unknownRelations.forEach(event => room.relations.aggregateChildEvent(event));
+        const atEnd = res.end === undefined || res.end === res.start;
+
+        // if we've hit the end of the timeline, we need to stop trying to
+        // paginate. We need to keep the 'forwards' token though, to make sure
+        // we can recover from gappy syncs.
+        if (backwards && atEnd) {
+          eventTimeline.setPaginationToken(null, dir);
+        }
+        return !atEnd;
+      }).finally(() => {
+        eventTimeline.paginationRequests[dir] = null;
+      });
+      eventTimeline.paginationRequests[dir] = promise;
+    }
+    return promise;
+  }
+
+  /**
+   * Reset the notifTimelineSet entirely, paginating in some historical notifs as
+   * a starting point for subsequent pagination.
+   */
+  resetNotifTimelineSet() {
+    if (!this.notifTimelineSet) {
+      return;
+    }
+
+    // FIXME: This thing is a total hack, and results in duplicate events being
+    // added to the timeline both from /sync and /notifications, and lots of
+    // slow and wasteful processing and pagination.  The correct solution is to
+    // extend /messages or /search or something to filter on notifications.
+
+    // use the fictitious token 'end'. in practice we would ideally give it
+    // the oldest backwards pagination token from /sync, but /sync doesn't
+    // know about /notifications, so we have no choice but to start paginating
+    // from the current point in time.  This may well overlap with historical
+    // notifs which are then inserted into the timeline by /sync responses.
+    this.notifTimelineSet.resetLiveTimeline("end");
+
+    // we could try to paginate a single event at this point in order to get
+    // a more valid pagination token, but it just ends up with an out of order
+    // timeline. given what a mess this is and given we're going to have duplicate
+    // events anyway, just leave it with the dummy token for now.
+    /*
+    this.paginateNotifTimeline(this._notifTimelineSet.getLiveTimeline(), {
+        backwards: true,
+        limit: 1
+    });
+    */
+  }
+
+  /**
+   * Peek into a room and receive updates about the room. This only works if the
+   * history visibility for the room is world_readable.
+   * @param roomId - The room to attempt to peek into.
+   * @param limit - The number of timeline events to initially retrieve.
+   * @returns Promise which resolves: Room object
+   * @returns Rejects: with an error response.
+   */
+  peekInRoom(roomId, limit = 20) {
+    this.peekSync?.stopPeeking();
+    this.peekSync = new SyncApi(this, this.clientOpts, this.buildSyncApiOptions());
+    return this.peekSync.peek(roomId, limit);
+  }
+
+  /**
+   * Stop any ongoing room peeking.
+   */
+  stopPeeking() {
+    if (this.peekSync) {
+      this.peekSync.stopPeeking();
+      this.peekSync = null;
+    }
+  }
+
+  /**
+   * Set r/w flags for guest access in a room.
+   * @param roomId - The room to configure guest access in.
+   * @param opts - Options
+   * @returns Promise which resolves
+   * @returns Rejects: with an error response.
+   */
+  setGuestAccess(roomId, opts) {
+    const writePromise = this.sendStateEvent(roomId, EventType.RoomGuestAccess, {
+      guest_access: opts.allowJoin ? GuestAccess.CanJoin : GuestAccess.Forbidden
+    }, "");
+    let readPromise = Promise.resolve();
+    if (opts.allowRead) {
+      readPromise = this.sendStateEvent(roomId, EventType.RoomHistoryVisibility, {
+        history_visibility: HistoryVisibility.WorldReadable
+      }, "");
+    }
+    return Promise.all([readPromise, writePromise]).then(); // .then() to hide results for contract
+  }
+
+  /**
+   * Requests an email verification token for the purposes of registration.
+   * This API requests a token from the homeserver.
+   * The doesServerRequireIdServerParam() method can be used to determine if
+   * the server requires the id_server parameter to be provided.
+   *
+   * Parameters and return value are as for requestEmailToken
+    * @param email - As requestEmailToken
+   * @param clientSecret - As requestEmailToken
+   * @param sendAttempt - As requestEmailToken
+   * @param nextLink - As requestEmailToken
+   * @returns Promise which resolves: As requestEmailToken
+   */
+  requestRegisterEmailToken(email, clientSecret, sendAttempt, nextLink) {
+    return this.requestTokenFromEndpoint("/register/email/requestToken", {
+      email: email,
+      client_secret: clientSecret,
+      send_attempt: sendAttempt,
+      next_link: nextLink
+    });
+  }
+
+  /**
+   * Requests a text message verification token for the purposes of registration.
+   * This API requests a token from the homeserver.
+   * The doesServerRequireIdServerParam() method can be used to determine if
+   * the server requires the id_server parameter to be provided.
+   *
+   * @param phoneCountry - The ISO 3166-1 alpha-2 code for the country in which
+   *    phoneNumber should be parsed relative to.
+   * @param phoneNumber - The phone number, in national or international format
+   * @param clientSecret - As requestEmailToken
+   * @param sendAttempt - As requestEmailToken
+   * @param nextLink - As requestEmailToken
+   * @returns Promise which resolves: As requestEmailToken
+   */
+  requestRegisterMsisdnToken(phoneCountry, phoneNumber, clientSecret, sendAttempt, nextLink) {
+    return this.requestTokenFromEndpoint("/register/msisdn/requestToken", {
+      country: phoneCountry,
+      phone_number: phoneNumber,
+      client_secret: clientSecret,
+      send_attempt: sendAttempt,
+      next_link: nextLink
+    });
+  }
+
+  /**
+   * Requests an email verification token for the purposes of adding a
+   * third party identifier to an account.
+   * This API requests a token from the homeserver.
+   * The doesServerRequireIdServerParam() method can be used to determine if
+   * the server requires the id_server parameter to be provided.
+   * If an account with the given email address already exists and is
+   * associated with an account other than the one the user is authed as,
+   * it will either send an email to the address informing them of this
+   * or return M_THREEPID_IN_USE (which one is up to the homeserver).
+   *
+   * @param email - As requestEmailToken
+   * @param clientSecret - As requestEmailToken
+   * @param sendAttempt - As requestEmailToken
+   * @param nextLink - As requestEmailToken
+   * @returns Promise which resolves: As requestEmailToken
+   */
+  requestAdd3pidEmailToken(email, clientSecret, sendAttempt, nextLink) {
+    return this.requestTokenFromEndpoint("/account/3pid/email/requestToken", {
+      email: email,
+      client_secret: clientSecret,
+      send_attempt: sendAttempt,
+      next_link: nextLink
+    });
+  }
+
+  /**
+   * Requests a text message verification token for the purposes of adding a
+   * third party identifier to an account.
+   * This API proxies the identity server /validate/email/requestToken API,
+   * adding specific behaviour for the addition of phone numbers to an
+   * account, as requestAdd3pidEmailToken.
+   *
+   * @param phoneCountry - As requestRegisterMsisdnToken
+   * @param phoneNumber - As requestRegisterMsisdnToken
+   * @param clientSecret - As requestEmailToken
+   * @param sendAttempt - As requestEmailToken
+   * @param nextLink - As requestEmailToken
+   * @returns Promise which resolves: As requestEmailToken
+   */
+  requestAdd3pidMsisdnToken(phoneCountry, phoneNumber, clientSecret, sendAttempt, nextLink) {
+    return this.requestTokenFromEndpoint("/account/3pid/msisdn/requestToken", {
+      country: phoneCountry,
+      phone_number: phoneNumber,
+      client_secret: clientSecret,
+      send_attempt: sendAttempt,
+      next_link: nextLink
+    });
+  }
+
+  /**
+   * Requests an email verification token for the purposes of resetting
+   * the password on an account.
+   * This API proxies the identity server /validate/email/requestToken API,
+   * adding specific behaviour for the password resetting. Specifically,
+   * if no account with the given email address exists, it may either
+   * return M_THREEPID_NOT_FOUND or send an email
+   * to the address informing them of this (which one is up to the homeserver).
+   *
+   * requestEmailToken calls the equivalent API directly on the identity server,
+   * therefore bypassing the password reset specific logic.
+   *
+   * @param email - As requestEmailToken
+   * @param clientSecret - As requestEmailToken
+   * @param sendAttempt - As requestEmailToken
+   * @param nextLink - As requestEmailToken
+   * @returns Promise which resolves: As requestEmailToken
+   */
+  requestPasswordEmailToken(email, clientSecret, sendAttempt, nextLink) {
+    return this.requestTokenFromEndpoint("/account/password/email/requestToken", {
+      email: email,
+      client_secret: clientSecret,
+      send_attempt: sendAttempt,
+      next_link: nextLink
+    });
+  }
+
+  /**
+   * Requests a text message verification token for the purposes of resetting
+   * the password on an account.
+   * This API proxies the identity server /validate/email/requestToken API,
+   * adding specific behaviour for the password resetting, as requestPasswordEmailToken.
+   *
+   * @param phoneCountry - As requestRegisterMsisdnToken
+   * @param phoneNumber - As requestRegisterMsisdnToken
+   * @param clientSecret - As requestEmailToken
+   * @param sendAttempt - As requestEmailToken
+   * @param nextLink - As requestEmailToken
+   * @returns Promise which resolves: As requestEmailToken
+   */
+  requestPasswordMsisdnToken(phoneCountry, phoneNumber, clientSecret, sendAttempt, nextLink) {
+    return this.requestTokenFromEndpoint("/account/password/msisdn/requestToken", {
+      country: phoneCountry,
+      phone_number: phoneNumber,
+      client_secret: clientSecret,
+      send_attempt: sendAttempt,
+      next_link: nextLink
+    });
+  }
+
+  /**
+   * Internal utility function for requesting validation tokens from usage-specific
+   * requestToken endpoints.
+   *
+   * @param endpoint - The endpoint to send the request to
+   * @param params - Parameters for the POST request
+   * @returns Promise which resolves: As requestEmailToken
+   */
+  async requestTokenFromEndpoint(endpoint, params) {
+    const postParams = Object.assign({}, params);
+    return this.http.request(Method.Post, endpoint, undefined, postParams);
+  }
+
+  /**
+   * Get the room-kind push rule associated with a room.
+   * @param scope - "global" or device-specific.
+   * @param roomId - the id of the room.
+   * @returns the rule or undefined.
+   */
+  getRoomPushRule(scope, roomId) {
+    // There can be only room-kind push rule per room
+    // and its id is the room id.
+    if (this.pushRules) {
+      return this.pushRules[scope]?.room?.find(rule => rule.rule_id === roomId);
+    } else {
+      throw new Error("SyncApi.sync() must be done before accessing to push rules.");
+    }
+  }
+
+  /**
+   * Set a room-kind muting push rule in a room.
+   * The operation also updates MatrixClient.pushRules at the end.
+   * @param scope - "global" or device-specific.
+   * @param roomId - the id of the room.
+   * @param mute - the mute state.
+   * @returns Promise which resolves: result object
+   * @returns Rejects: with an error response.
+   */
+  setRoomMutePushRule(scope, roomId, mute) {
+    let promise;
+    let hasDontNotifyRule = false;
+
+    // Get the existing room-kind push rule if any
+    const roomPushRule = this.getRoomPushRule(scope, roomId);
+    if (roomPushRule?.actions.includes(PushRuleActionName.DontNotify)) {
+      hasDontNotifyRule = true;
+    }
+    if (!mute) {
+      // Remove the rule only if it is a muting rule
+      if (hasDontNotifyRule) {
+        promise = this.deletePushRule(scope, PushRuleKind.RoomSpecific, roomPushRule.rule_id);
+      }
+    } else {
+      if (!roomPushRule) {
+        promise = this.addPushRule(scope, PushRuleKind.RoomSpecific, roomId, {
+          actions: [PushRuleActionName.DontNotify]
+        });
+      } else if (!hasDontNotifyRule) {
+        // Remove the existing one before setting the mute push rule
+        // This is a workaround to SYN-590 (Push rule update fails)
+        const doneResolvers = Promise.withResolvers();
+        this.deletePushRule(scope, PushRuleKind.RoomSpecific, roomPushRule.rule_id).then(() => {
+          this.addPushRule(scope, PushRuleKind.RoomSpecific, roomId, {
+            actions: [PushRuleActionName.DontNotify]
+          }).then(() => {
+            doneResolvers.resolve();
+          }).catch(err => {
+            doneResolvers.reject(err);
+          });
+        }).catch(err => {
+          doneResolvers.reject(err);
+        });
+        promise = doneResolvers.promise;
+      }
+    }
+    if (promise) {
+      return new Promise((resolve, reject) => {
+        // Update this.pushRules when the operation completes
+        promise.then(() => {
+          this.getPushRules().then(result => {
+            this.pushRules = result;
+            resolve();
+          }).catch(err => {
+            reject(err);
+          });
+        }).catch(err => {
+          // Update it even if the previous operation fails. This can help the
+          // app to recover when push settings has been modified from another client
+          this.getPushRules().then(result => {
+            this.pushRules = result;
+            reject(err);
+          }).catch(err2 => {
+            reject(err);
+          });
+        });
+      });
+    }
+  }
+  searchMessageText(opts) {
+    const roomEvents = {
+      search_term: opts.query
+    };
+    if ("keys" in opts) {
+      roomEvents.keys = opts.keys;
+    }
+    return this.search({
+      body: {
+        search_categories: {
+          room_events: roomEvents
+        }
+      }
+    });
+  }
+
+  /**
+   * Perform a server-side search for room events.
+   *
+   * The returned promise resolves to an object containing the fields:
+   *
+   *  * count:       estimate of the number of results
+   *  * next_batch:  token for back-pagination; if undefined, there are no more results
+   *  * highlights:  a list of words to highlight from the stemming algorithm
+   *  * results:     a list of results
+   *
+   * Each entry in the results list is a SearchResult.
+   *
+   * @returns Promise which resolves: result object
+   * @returns Rejects: with an error response.
+   */
+  searchRoomEvents(opts) {
+    // TODO: support search groups
+
+    const body = {
+      search_categories: {
+        room_events: {
+          search_term: opts.term,
+          filter: opts.filter,
+          order_by: SearchOrderBy.Recent,
+          event_context: {
+            before_limit: 1,
+            after_limit: 1,
+            include_profile: true
+          }
+        }
+      }
+    };
+    const searchResults = {
+      _query: body,
+      results: [],
+      highlights: []
+    };
+    return this.search({
+      body: body
+    }).then(res => this.processRoomEventsSearch(searchResults, res));
+  }
+
+  /**
+   * Take a result from an earlier searchRoomEvents call, and backfill results.
+   *
+   * @param searchResults -  the results object to be updated
+   * @returns Promise which resolves: updated result object
+   * @returns Rejects: with an error response.
+   */
+  backPaginateRoomEventsSearch(searchResults) {
+    // TODO: we should implement a backoff (as per scrollback()) to deal more
+    // nicely with HTTP errors.
+
+    if (!searchResults.next_batch) {
+      return Promise.reject(new Error("Cannot backpaginate event search any further"));
+    }
+    if (searchResults.pendingRequest) {
+      // already a request in progress - return the existing promise
+      return searchResults.pendingRequest;
+    }
+    const searchOpts = {
+      body: searchResults._query,
+      next_batch: searchResults.next_batch
+    };
+    const promise = this.search(searchOpts, searchResults.abortSignal).then(res => this.processRoomEventsSearch(searchResults, res)).finally(() => {
+      searchResults.pendingRequest = undefined;
+    });
+    searchResults.pendingRequest = promise;
+    return promise;
+  }
+
+  /**
+   * helper for searchRoomEvents and backPaginateRoomEventsSearch. Processes the
+   * response from the API call and updates the searchResults
+   *
+   * @returns searchResults
+   * @internal
+   */
+  // XXX: Intended private, used in code
+  processRoomEventsSearch(searchResults, response) {
+    const roomEvents = response.search_categories.room_events;
+    searchResults.count = roomEvents.count;
+    searchResults.next_batch = roomEvents.next_batch;
+
+    // combine the highlight list with our existing list;
+    const highlights = new Set(roomEvents.highlights);
+    searchResults.highlights.forEach(hl => {
+      highlights.add(hl);
+    });
+
+    // turn it back into a list.
+    searchResults.highlights = Array.from(highlights);
+    const mapper = this.getEventMapper();
+
+    // append the new results to our existing results
+    const resultsLength = roomEvents.results?.length ?? 0;
+    for (let i = 0; i < resultsLength; i++) {
+      const sr = SearchResult.fromJson(roomEvents.results[i], mapper);
+      const room = this.getRoom(sr.context.getEvent().getRoomId());
+      if (room) {
+        for (const ev of sr.context.getTimeline()) {
+          ev.setMetadata(room.currentState, false);
+        }
+      }
+      searchResults.results.push(sr);
+    }
+    return searchResults;
+  }
+
+  /**
+   * Populate the store with rooms the user has left.
+   * @returns Promise which resolves: TODO - Resolved when the rooms have
+   * been added to the data store.
+   * @returns Rejects: with an error response.
+   */
+  syncLeftRooms() {
+    // Guard against multiple calls whilst ongoing and multiple calls post success
+    if (this.syncedLeftRooms) {
+      return Promise.resolve([]); // don't call syncRooms again if it succeeded.
+    }
+    if (this.syncLeftRoomsPromise) {
+      return this.syncLeftRoomsPromise; // return the ongoing request
+    }
+    const syncApi = new SyncApi(this, this.clientOpts, this.buildSyncApiOptions());
+    this.syncLeftRoomsPromise = syncApi.syncLeftRooms();
+
+    // cleanup locks
+    this.syncLeftRoomsPromise.then(() => {
+      this.logger.debug("Marking success of sync left room request");
+      this.syncedLeftRooms = true; // flip the bit on success
+    }).finally(() => {
+      this.syncLeftRoomsPromise = undefined; // cleanup ongoing request state
+    });
+    return this.syncLeftRoomsPromise;
+  }
+
+  /**
+   * Create a new filter.
+   * @param content - The HTTP body for the request
+   * @returns Promise which resolves to a Filter object.
+   * @returns Rejects: with an error response.
+   */
+  createFilter(content) {
+    const path = utils.encodeUri("/user/$userId/filter", {
+      $userId: this.credentials.userId
+    });
+    return this.http.authedRequest(Method.Post, path, undefined, content).then(response => {
+      // persist the filter
+      const filter = Filter.fromJson(this.credentials.userId, response.filter_id, content);
+      this.store.storeFilter(filter);
+      return filter;
+    });
+  }
+
+  /**
+   * Retrieve a filter.
+   * @param userId - The user ID of the filter owner
+   * @param filterId - The filter ID to retrieve
+   * @param allowCached - True to allow cached filters to be returned.
+   * Default: True.
+   * @returns Promise which resolves: a Filter object
+   * @returns Rejects: with an error response.
+   */
+  getFilter(userId, filterId, allowCached) {
+    if (allowCached) {
+      const filter = this.store.getFilter(userId, filterId);
+      if (filter) {
+        return Promise.resolve(filter);
+      }
+    }
+    const path = utils.encodeUri("/user/$userId/filter/$filterId", {
+      $userId: userId,
+      $filterId: filterId
+    });
+    return this.http.authedRequest(Method.Get, path).then(response => {
+      // persist the filter
+      const filter = Filter.fromJson(userId, filterId, response);
+      this.store.storeFilter(filter);
+      return filter;
+    });
+  }
+
+  /**
+   * @returns Filter ID
+   */
+  async getOrCreateFilter(filterName, filter) {
+    const filterId = this.store.getFilterIdByName(filterName);
+    let existingId;
+    if (filterId) {
+      // check that the existing filter matches our expectations
+      try {
+        const existingFilter = await this.getFilter(this.credentials.userId, filterId, true);
+        if (existingFilter) {
+          const oldDef = existingFilter.getDefinition();
+          const newDef = filter.getDefinition();
+          if (utils.deepCompare(oldDef, newDef)) {
+            // super, just use that.
+            // debuglog("Using existing filter ID %s: %s", filterId,
+            //          JSON.stringify(oldDef));
+            existingId = filterId;
+          }
+        }
+      } catch (error) {
+        // Synapse currently returns the following when the filter cannot be found:
+        // {
+        //     errcode: "M_UNKNOWN",
+        //     name: "M_UNKNOWN",
+        //     message: "No row found",
+        // }
+        if (error.errcode !== "M_UNKNOWN" && error.errcode !== "M_NOT_FOUND") {
+          throw error;
+        }
+      }
+      // if the filter doesn't exist anymore on the server, remove from store
+      if (!existingId) {
+        this.store.setFilterIdByName(filterName, undefined);
+      }
+    }
+    if (existingId) {
+      return existingId;
+    }
+
+    // create a new filter
+    const createdFilter = await this.createFilter(filter.getDefinition());
+    this.store.setFilterIdByName(filterName, createdFilter.filterId);
+    return createdFilter.filterId;
+  }
+
+  /**
+   * Gets a bearer token from the homeserver that the user can
+   * present to a third party in order to prove their ownership
+   * of the Matrix account they are logged into.
+   * @returns Promise which resolves: Token object
+   * @returns Rejects: with an error response.
+   */
+  getOpenIdToken() {
+    const path = utils.encodeUri("/user/$userId/openid/request_token", {
+      $userId: this.credentials.userId
+    });
+    return this.http.authedRequest(Method.Post, path, undefined, {});
+  }
+  /**
+   * @returns Promise which resolves: ITurnServerResponse object
+   * @returns Rejects: with an error response.
+   */
+  turnServer() {
+    return this.http.authedRequest(Method.Get, "/voip/turnServer");
+  }
+
+  /**
+   * Get the TURN servers for this homeserver.
+   * @returns The servers or an empty list.
+   */
+  getTurnServers() {
+    return this.turnServers || [];
+  }
+
+  /**
+   * Get the unix timestamp (in milliseconds) at which the current
+   * TURN credentials (from getTurnServers) expire
+   * @returns The expiry timestamp in milliseconds
+   */
+  getTurnServersExpiry() {
+    return this.turnServersExpiry;
+  }
+  get pollingTurnServers() {
+    return this.checkTurnServersIntervalID !== undefined;
+  }
+
+  // XXX: Intended private, used in code.
+  async checkTurnServers() {
+    if (!this.supportsVoip()) {
+      return;
+    }
+    let credentialsGood = false;
+    const remainingTime = this.turnServersExpiry - Date.now();
+    if (remainingTime > TURN_CHECK_INTERVAL) {
+      this.logger.debug("TURN creds are valid for another " + remainingTime + " ms: not fetching new ones.");
+      credentialsGood = true;
+    } else {
+      this.logger.debug("Fetching new TURN credentials");
+      try {
+        const res = await this.turnServer();
+        if (res.uris) {
+          this.logger.debug("Got TURN URIs: " + res.uris + " refresh in " + res.ttl + " secs");
+          // map the response to a format that can be fed to RTCPeerConnection
+          const servers = {
+            urls: res.uris,
+            username: res.username,
+            credential: res.password
+          };
+          this.turnServers = [servers];
+          // The TTL is in seconds but we work in ms
+          this.turnServersExpiry = Date.now() + res.ttl * 1000;
+          credentialsGood = true;
+          this.emit(ClientEvent.TurnServers, this.turnServers);
+        }
+      } catch (err) {
+        this.logger.error("Failed to get TURN URIs", err);
+        if (err.httpStatus === 403) {
+          // We got a 403, so there's no point in looping forever.
+          this.logger.info("TURN access unavailable for this account: stopping credentials checks");
+          if (this.checkTurnServersIntervalID !== null) {
+            globalThis.clearInterval(this.checkTurnServersIntervalID);
+          }
+          this.checkTurnServersIntervalID = undefined;
+          this.emit(ClientEvent.TurnServersError, err, true); // fatal
+        } else {
+          // otherwise, if we failed for whatever reason, try again the next time we're called.
+          this.emit(ClientEvent.TurnServersError, err, false); // non-fatal
+        }
+      }
+    }
+    return credentialsGood;
+  }
+
+  /**
+   * Set whether to allow a fallback ICE server should be used for negotiating a
+   * WebRTC connection if the homeserver doesn't provide any servers. Defaults to
+   * false.
+   *
+   */
+  setFallbackICEServerAllowed(allow) {
+    this.fallbackICEServerAllowed = allow;
+  }
+
+  /**
+   * Get whether to allow a fallback ICE server should be used for negotiating a
+   * WebRTC connection if the homeserver doesn't provide any servers. Defaults to
+   * false.
+   *
+   * @returns
+   */
+  isFallbackICEServerAllowed() {
+    return this.fallbackICEServerAllowed;
+  }
+
+  /**
+   * Determines if the current user is an administrator of the Synapse homeserver.
+   * Returns false if untrue or the homeserver does not appear to be a Synapse
+   * homeserver. <strong>This function is implementation specific and may change
+   * as a result.</strong>
+   * @returns true if the user appears to be a Synapse administrator.
+   */
+  isSynapseAdministrator() {
+    const path = utils.encodeUri("/_synapse/admin/v1/users/$userId/admin", {
+      $userId: this.getUserId()
+    });
+    return this.http.authedRequest(Method.Get, path, undefined, undefined, {
+      prefix: ""
+    }).then(r => r.admin); // pull out the specific boolean we want
+  }
+
+  /**
+   * Performs a whois lookup on a user using Synapse's administrator API.
+   * <strong>This function is implementation specific and may change as a
+   * result.</strong>
+   * @param userId - the User ID to look up.
+   * @returns the whois response - see Synapse docs for information.
+   */
+  whoisSynapseUser(userId) {
+    const path = utils.encodeUri("/_synapse/admin/v1/whois/$userId", {
+      $userId: userId
+    });
+    return this.http.authedRequest(Method.Get, path, undefined, undefined, {
+      prefix: ""
+    });
+  }
+
+  /**
+   * Deactivates a user using Synapse's administrator API. <strong>This
+   * function is implementation specific and may change as a result.</strong>
+   * @param userId - the User ID to deactivate.
+   * @returns the deactivate response - see Synapse docs for information.
+   */
+  deactivateSynapseUser(userId) {
+    const path = utils.encodeUri("/_synapse/admin/v1/deactivate/$userId", {
+      $userId: userId
+    });
+    return this.http.authedRequest(Method.Post, path, undefined, undefined, {
+      prefix: ""
+    });
+  }
+  getClientWellKnown() {
+    return this.cachedWellKnown.get();
+  }
+  async waitForClientWellKnown() {
+    if (!this.clientRunning) {
+      throw new Error("Client is not running");
+    }
+    const wellKnown = await this.cachedWellKnown.wait();
+    return wellKnown;
+  }
+
+  /**
+   * store client options with boolean/string/numeric values
+   * to know in the next session what flags the sync data was
+   * created with (e.g. lazy loading)
+   * @returns for store operation
+   */
+  storeClientOptions() {
+    // XXX: Intended private, used in code
+    const primTypes = ["boolean", "string", "number"];
+    const serializableOpts = Object.entries(this.clientOpts).filter(([key, value]) => {
+      return primTypes.includes(typeof value);
+    }).reduce((obj, [key, value]) => {
+      obj[key] = value;
+      return obj;
+    }, {});
+    return this.store.storeClientOptions(serializableOpts);
+  }
+
+  /**
+   * Determine if the server supports finding mutual rooms, as described by MSC2666.
+   *
+   * @returns `true` if supported, otherwise `false`
+   */
+  async doesServerSupportMutualRooms() {
+    return (await this.isVersionSupported("v1.19")) || (await this.doesServerSupportUnstableFeature(STABLE_MSC2666_QUERY_MUTUAL_ROOMS)) || (await this.doesServerSupportUnstableFeature(UNSTABLE_MSC2666_QUERY_MUTUAL_ROOMS)) || (await this.doesServerSupportUnstableFeature(UNSTABLE_MSC2666_MUTUAL_ROOMS)) || (await this.doesServerSupportUnstableFeature(UNSTABLE_MSC2666_SHARED_ROOMS));
+  }
+
+  /**
+   * Gets a set of room IDs in common with another user, using the unstable
+   * Mutual Rooms API. Doesn't check for server support.
+   * @param userId - The userId to check.
+   * @returns Promise which resolves to an array of room IDs
+   * @returns Rejects: with an error response.
+   */
+  async getMutualRoomsUnstable(userId) {
+    // Accumulated rooms
+    const rooms = [];
+
+    // Newer variant that renamed shared rooms to mutual rooms
+    const mutualRoomsSupport = await this.doesServerSupportUnstableFeature(UNSTABLE_MSC2666_MUTUAL_ROOMS);
+
+    // Latest unstable variant that changed from path elements to query elements
+    const queryMutualRoomsSupport = await this.doesServerSupportUnstableFeature(UNSTABLE_MSC2666_QUERY_MUTUAL_ROOMS);
+    let path;
+    let query;
+    if (queryMutualRoomsSupport) {
+      path = "/uk.half-shot.msc2666/user/mutual_rooms";
+      query = {
+        user_id: userId
+      };
+    } else {
+      path = utils.encodeUri(`/uk.half-shot.msc2666/user/${mutualRoomsSupport ? "mutual_rooms" : "shared_rooms"}/$userId`, {
+        $userId: userId
+      });
+      query = {};
+    }
+    let token = null;
+    do {
+      const tokenQuery = {};
+      if (token != null && queryMutualRoomsSupport) {
+        tokenQuery["batch_token"] = token;
+      }
+      const res = await this.http.authedRequest(Method.Get, path, _objectSpread(_objectSpread({}, query), tokenQuery), undefined, {
+        prefix: ClientPrefix.Unstable
+      });
+      rooms.push(...res.joined);
+      if (res.next_batch_token !== undefined) {
+        token = res.next_batch_token;
+      } else {
+        token = null;
+      }
+    } while (token != null);
+    return rooms;
+  }
+
+  /**
+   * Gets a set of room IDs in common with another user, using the stable
+   * Mutual Rooms API. Doesn't check for server support.
+   * @param userId - The userId to check.
+   * @returns Promise which resolves to an array of room IDs
+   * @returns Rejects: with an error response.
+   */
+  async getMutualRoomsStable(userId) {
+    const rooms = [];
+    let token = null;
+    do {
+      const query = {
+        user_id: userId
+      };
+      if (token != null) {
+        query["from"] = token;
+      }
+      const res = await this.http.authedRequest(Method.Get, "/mutual_rooms", query, undefined, {
+        prefix: ClientPrefix.V1
+      });
+      rooms.push(...res.joined);
+      if (res.next_batch !== undefined) {
+        token = res.next_batch;
+      } else {
+        token = null;
+      }
+    } while (token != null);
+    return rooms;
+  }
+
+  /**
+   * Gets a set of room IDs in common with another user.
+   *
+   * @param userId - The userId to check.
+   * @returns Promise which resolves to an array of room IDs
+   * @returns Rejects: with an error response.
+   */
+  async getMutualRooms(userId) {
+    if (!(await this.doesServerSupportMutualRooms())) {
+      throw Error("Server does not support the Mutual Rooms API");
+    }
+
+    // Stable version found in the spec
+    const stableMutualRoomsSupport = (await this.isVersionSupported("v1.19")) || (await this.doesServerSupportUnstableFeature(STABLE_MSC2666_QUERY_MUTUAL_ROOMS));
+
+    // Handle unstable and stable support in separate functions since
+    // since they are different in enough ways to be annoying to do in one
+    // (token names are different, different prefix, no pagination in some
+    // versions, etc)
+    if (stableMutualRoomsSupport) return this.getMutualRoomsStable(userId);else return this.getMutualRoomsUnstable(userId);
+  }
+
+  /**
+   * Returns a set of configured RTC transports supported by the homeserver.
+   * Requires the homeserver to advertise `org.matrix.msc4143` or
+   * `org.matrix.msc4143.stable` in `/versions`.
+   * @throws A M_UNRECOGNIZED error if not supported by the homeserver.
+   */
+  async getRTCTransports() {
+    if (await this.doesServerSupportUnstableFeature("org.matrix.msc4143.stable")) {
+      return (await this.http.authedRequest(Method.Get, "/rtc/transports", undefined, undefined, {
+        prefix: ClientPrefix.V1
+      })).transports;
+    } else if (await this.doesServerSupportUnstableFeature("org.matrix.msc4143")) {
+      return (await this.http.authedRequest(Method.Get, "/rtc/transports", undefined, undefined, {
+        prefix: `${ClientPrefix.Unstable}/org.matrix.msc4143`
+      })).rtc_transports;
+    } else {
+      throw new MatrixError({
+        errcode: "M_UNRECOGNIZED",
+        error: "Server does not support RTC transports"
+      }, 404);
+    }
+  }
+
+  /**
+   * Returns a set of configured RTC transports supported by the homeserver.
+   * Requires the homeserver to advertise `org.matrix.msc4143` or
+   * `org.matrix.msc4143.stable` in `/versions`.
+   * @throws A M_UNRECOGNIZED error if not supported by the homeserver.
+   * @deprecated Use {@link getRTCTransports} instead.
+   */
+  async _unstable_getRTCTransports() {
+    return this.getRTCTransports();
+  }
+
+  /**
+   * Requests a token to authenticate against a LiveKit SFU with (MSC4195).
+   *
+   * The homeserver checks that we are joined to `room_id` before obtaining a token from the SFU. If
+   * `server_name` names a remote homeserver, our homeserver forwards the request to it over federation,
+   * which is how a token for another homeserver's SFU is obtained.
+   *
+   * Requires homeserver support for MSC4195.
+   *
+   * @param body - The details of the `m.rtc.member` event to obtain a token for, and the SFU to obtain it from.
+   * @returns The JWT to authenticate with when connecting to the SFU.
+   * @throws A M_NOT_FOUND error if not supported by the homeserver, a M_FORBIDDEN error if we (or, when
+   * federating, our homeserver) are not joined to the room, or a M_INVALID_PARAM error if `url` is not one
+   * of the answering server's SFUs.
+   * @experimental Part of [MSC4195](https://github.com/matrix-org/matrix-spec-proposals/pull/4195).
+   */
+  async getLivekitToken(body) {
+    // There is no unstable /versions flag so we always attempt to hit the unstable endpoint when falling back.
+    const prefix = (await this.doesServerSupportUnstableFeature("org.matrix.msc4195.stable")) ? ClientPrefix.V1 : `${ClientPrefix.Unstable}/io.element.msc4195`;
+    return await this.http.authedRequest(Method.Post, "/rtc/livekit/get_token", undefined, body, {
+      prefix
+    });
+  }
+
+  /**
+   * Requests a token to authenticate against a LiveKit SFU with (MSC4195).
+   *
+   * @param body - The details of the `m.rtc.member` event to obtain a token for, and the SFU to obtain it from.
+   * @returns The JWT to authenticate with when connecting to the SFU.
+   * @throws A M_NOT_FOUND error if not supported by the homeserver, a M_FORBIDDEN error if we (or, when
+   * federating, our homeserver) are not joined to the room, or a M_INVALID_PARAM error if `url` is not one
+   * of the answering server's SFUs.
+   * @deprecated Use {@link getLivekitToken} instead.
+   * @experimental Part of [MSC4195](https://github.com/matrix-org/matrix-spec-proposals/pull/4195).
+   */
+  async _unstable_getLivekitToken(body) {
+    return this.getLivekitToken(body);
+  }
+
+  /**
+   * Hands over the management of a delayed MatrixRTC leave event to the homeserver (MSC4195).
+   *
+   * The homeserver restarts the delayed event for as long as it observes our connection to the SFU, and
+   * sends it once we disconnect, so the client does not have to restart it itself. This is more reliable
+   * than client-side restarts under poor network conditions.
+   *
+   * large timeouts are recommended for delayed delegation (in the range of hours)
+   * Requires homeserver support for MSC4195.
+   *
+   * @param body - The details of the `m.rtc.member` event and the delayed leave event to delegate, and the SFU
+   * we are connected to.
+   * @throws A M_NOT_FOUND error if not supported by the homeserver, a M_BAD_JSON error if the delayed
+   * event's timeout is below one hour, or a M_INVALID_PARAM error if `url` is not one of the homeserver's SFUs.
+   * @experimental Part of [MSC4195](https://github.com/matrix-org/matrix-spec-proposals/pull/4195).
+   */
+  async delegateDelayedLeave(body) {
+    // There is no unstable /versions flag so we always attempt to hit the unstable endpoint when falling back.
+    const prefix = (await this.doesServerSupportUnstableFeature("org.matrix.msc4195.stable")) ? ClientPrefix.V1 : `${ClientPrefix.Unstable}/io.element.msc4195`;
+    return await this.http.authedRequest(Method.Post, "/rtc/livekit/delegate_delayed_leave", undefined, body, {
+      prefix
+    });
+  }
+
+  /**
+   * Hands over the management of a delayed MatrixRTC leave event to the homeserver (MSC4195).
+   *
+   * @param body - The details of the `m.rtc.member` event and the delayed leave event to delegate, and the SFU
+   * we are connected to.
+   * @throws A M_NOT_FOUND error if not supported by the homeserver, a M_BAD_JSON error if the delayed
+   * event's timeout is below one hour, or a M_INVALID_PARAM error if `url` is not one of the homeserver's SFUs.
+   * @deprecated Use {@link delegateDelayedLeave} instead.
+   * @experimental Part of [MSC4195](https://github.com/matrix-org/matrix-spec-proposals/pull/4195).
+   */
+  async _unstable_delegateDelayedLeave(body) {
+    return this.delegateDelayedLeave(body);
+  }
+
+  /**
+   * Get the API versions supported by the server, along with any
+   * unstable APIs it supports
+   *
+   * @returns The server /versions response
+   */
+  async getVersions() {
+    if (this.serverVersionsPromise) {
+      return this.serverVersionsPromise;
+    }
+
+    // We send an authenticated request as of MSC4026
+    this.serverVersionsPromise = this.http.authedRequest(Method.Get, "/_matrix/client/versions", undefined, undefined, {
+      prefix: ""
+    }).catch(e => {
+      // Need to unset this if it fails, otherwise we'll never retry
+      this.serverVersionsPromise = undefined;
+      // but rethrow the exception to anything that was waiting
+      throw e;
+    });
+    const serverVersions = await this.serverVersionsPromise;
+    this.canSupport = await buildFeatureSupportMap(serverVersions);
+    return this.serverVersionsPromise;
+  }
+
+  /**
+   * Check if a particular spec version is supported by the server.
+   * @param version - The spec version (such as "r0.5.0") to check for.
+   * @returns Whether it is supported
+   */
+  async isVersionSupported(version) {
+    const {
+      versions
+    } = await this.getVersions();
+    return versions && versions.includes(version);
+  }
+
+  /**
+   * Query the server to see if it lists support for an unstable feature
+   * in the /versions response
+   * @param feature - the feature name
+   * @returns true if the feature is supported
+   */
+  async doesServerSupportUnstableFeature(feature) {
+    const response = await this.getVersions();
+    if (!response) return false;
+    const unstableFeatures = response["unstable_features"];
+    return unstableFeatures && !!unstableFeatures[feature];
+  }
+
+  /**
+   * Query the server to see if it is forcing encryption to be enabled for
+   * a given room preset, based on the /versions response.
+   * @param presetName - The name of the preset to check.
+   * @returns true if the server is forcing encryption
+   * for the preset.
+   */
+  async doesServerForceEncryptionForPreset(presetName) {
+    const response = await this.getVersions();
+    if (!response) return false;
+    const unstableFeatures = response["unstable_features"];
+
+    // The preset name in the versions response will be without the _chat suffix.
+    const versionsPresetName = presetName.includes("_chat") ? presetName.substring(0, presetName.indexOf("_chat")) : presetName;
+    return unstableFeatures && !!unstableFeatures[`io.element.e2ee_forced.${versionsPresetName}`];
+  }
+  async doesServerSupportThread() {
+    if (await this.isVersionSupported("v1.4")) {
+      return {
+        threads: FeatureSupport.Stable,
+        list: FeatureSupport.Stable,
+        fwdPagination: FeatureSupport.Stable
+      };
+    }
+    try {
+      const [threadUnstable, threadStable, listUnstable, listStable, fwdPaginationUnstable, fwdPaginationStable] = await Promise.all([this.doesServerSupportUnstableFeature("org.matrix.msc3440"), this.doesServerSupportUnstableFeature("org.matrix.msc3440.stable"), this.doesServerSupportUnstableFeature("org.matrix.msc3856"), this.doesServerSupportUnstableFeature("org.matrix.msc3856.stable"), this.doesServerSupportUnstableFeature("org.matrix.msc3715"), this.doesServerSupportUnstableFeature("org.matrix.msc3715.stable")]);
+      return {
+        threads: determineFeatureSupport(threadStable, threadUnstable),
+        list: determineFeatureSupport(listStable, listUnstable),
+        fwdPagination: determineFeatureSupport(fwdPaginationStable, fwdPaginationUnstable)
+      };
+    } catch {
+      return {
+        threads: FeatureSupport.None,
+        list: FeatureSupport.None,
+        fwdPagination: FeatureSupport.None
+      };
+    }
+  }
+
+  /**
+   * Get if lazy loading members is being used.
+   * @returns Whether or not members are lazy loaded by this client
+   */
+  hasLazyLoadMembersEnabled() {
+    return !!this.clientOpts?.lazyLoadMembers;
+  }
+
+  /**
+   * Set a function which is called when /sync returns a 'limited' response.
+   * It is called with a room ID and returns a boolean. It should return 'true' if the SDK
+   * can SAFELY remove events from this room. It may not be safe to remove events if there
+   * are other references to the timelines for this room, e.g because the client is
+   * actively viewing events in this room.
+   * Default: returns false.
+   * @param cb - The callback which will be invoked.
+   */
+  setCanResetTimelineCallback(cb) {
+    this.canResetTimelineCallback = cb;
+  }
+
+  /**
+   * Get the callback set via `setCanResetTimelineCallback`.
+   * @returns The callback or null
+   */
+  getCanResetTimelineCallback() {
+    return this.canResetTimelineCallback;
+  }
+
+  /**
+   * Returns relations for a given event. Handles encryption transparently,
+   * with the caveat that the amount of events returned might be 0, even though you get a nextBatch.
+   * When the returned promise resolves, all messages should have finished trying to decrypt.
+   * @param roomId - the room of the event
+   * @param eventId - the id of the event
+   * @param relationType - the rel_type of the relations requested
+   * @param eventType - the event type of the relations requested
+   * @param opts - options with optional values for the request.
+   * @returns an object with `events` as `MatrixEvent[]` and optionally `nextBatch` if more relations are available.
+   */
+  async relations(roomId, eventId, relationType, eventType, opts = {
+    dir: Direction.Backward
+  }) {
+    const fetchedEventType = eventType ? this.getEncryptedIfNeededEventType(roomId, eventType) : null;
+    const [eventResult, result] = await Promise.all([this.fetchRoomEvent(roomId, eventId), this.fetchRelations(roomId, eventId, relationType, fetchedEventType, opts)]);
+    const mapper = this.getEventMapper();
+    const originalEvent = eventResult ? mapper(eventResult) : undefined;
+    let events = result.chunk.map(mapper);
+    if (fetchedEventType === EventType.RoomMessageEncrypted) {
+      const allEvents = originalEvent ? events.concat(originalEvent) : events;
+      await Promise.all(allEvents.map(e => this.decryptEventIfNeeded(e)));
+      if (eventType !== null) {
+        events = events.filter(e => e.getType() === eventType);
+      }
+    }
+    if (originalEvent && relationType === RelationType.Replace) {
+      events = events.filter(e => e.getSender() === originalEvent.getSender());
+    }
+    return {
+      originalEvent: originalEvent ?? null,
+      events,
+      nextBatch: result.next_batch ?? null,
+      prevBatch: result.prev_batch ?? null
+    };
+  }
+
+  /**
+   * Generates a random string suitable for use as a client secret. <strong>This
+   * method is experimental and may change.</strong>
+   * @returns A new client secret
+   */
+  generateClientSecret() {
+    return secureRandomString(32);
+  }
+
+  /**
+   * Attempts to decrypt an event
+   * @param event - The event to decrypt
+   * @returns A decryption promise
+   */
+  decryptEventIfNeeded(event, options) {
+    if (event.isState() && !this.enableEncryptedStateEvents) {
+      return Promise.resolve();
+    }
+    if (event.shouldAttemptDecryption() && this.getCrypto()) {
+      void event.attemptDecryption(this.cryptoBackend, options);
+    }
+    if (event.isBeingDecrypted()) {
+      return event.getDecryptionPromise();
+    } else {
+      return Promise.resolve();
+    }
+  }
+  termsUrlForService(serviceType, baseUrl) {
+    switch (serviceType) {
+      case SERVICE_TYPES.IS:
+        return this.http.getUrl("/terms", undefined, IdentityPrefix.V2, baseUrl);
+      case SERVICE_TYPES.IM:
+        return this.http.getUrl("/terms", undefined, "/_matrix/integrations/v1", baseUrl);
+      default:
+        throw new Error("Unsupported service type");
+    }
+  }
+
+  /**
+   * Get the Homeserver URL of this client
+   * @returns Homeserver URL of this client
+   */
+  getHomeserverUrl() {
+    return this.baseUrl;
+  }
+
+  /**
+   * Get the identity server URL of this client
+   * @param stripProto - whether or not to strip the protocol from the URL
+   * @returns Identity server URL of this client
+   */
+  getIdentityServerUrl(stripProto = false) {
+    if (stripProto && (this.idBaseUrl?.startsWith("http://") || this.idBaseUrl?.startsWith("https://"))) {
+      return this.idBaseUrl.split("://")[1];
+    }
+    return this.idBaseUrl;
+  }
+
+  /**
+   * Set the identity server URL of this client
+   * @param url - New identity server URL
+   */
+  setIdentityServerUrl(url) {
+    this.idBaseUrl = utils.ensureNoTrailingSlash(url);
+    this.http.setIdBaseUrl(this.idBaseUrl);
+  }
+
+  /**
+   * Get the access token associated with this account.
+   * @returns The access_token or null
+   */
+  getAccessToken() {
+    return this.http.opts.accessToken || null;
+  }
+
+  /**
+   * Get the refresh token associated with this account.
+   * @returns The refresh_token or null
+   */
+  getRefreshToken() {
+    return this.http.opts.refreshToken ?? null;
+  }
+
+  /**
+   * Set the access token associated with this account.
+   * @param token - The new access token.
+   */
+  setAccessToken(token) {
+    this.http.opts.accessToken = token;
+    // The /versions response can vary for different users so clear the cache
+    this.serverVersionsPromise = undefined;
+  }
+
+  /**
+   * @returns true if there is a valid access_token for this client.
+   */
+  isLoggedIn() {
+    return this.http.opts.accessToken !== undefined;
+  }
+
+  /**
+   * Make up a new transaction id
+   *
+   * @returns a new, unique, transaction id
+   */
+  makeTxnId() {
+    return "m" + new Date().getTime() + "." + this.txnCtr++;
+  }
+
+  /**
+   * Check whether a username is available prior to registration. An error response
+   * indicates an invalid/unavailable username.
+   * @param username - The username to check the availability of.
+   * @returns Promise which resolves: to boolean of whether the username is available.
+   */
+  isUsernameAvailable(username) {
+    return this.http.authedRequest(Method.Get, "/register/available", {
+      username
+    }).then(response => {
+      return response.available;
+    }).catch(response => {
+      if (response.errcode === "M_USER_IN_USE") {
+        return false;
+      }
+      return Promise.reject(response);
+    });
+  }
+
+  /**
+   * @param bindThreepids - Set key 'email' to true to bind any email
+   *     threepid uses during registration in the identity server. Set 'msisdn' to
+   *     true to bind msisdn.
+   * @returns Promise which resolves to a RegisterResponse object
+   * @returns Rejects: with an error response.
+   */
+  register(username, password, sessionId, auth, bindThreepids, guestAccessToken, inhibitLogin) {
+    if (sessionId) {
+      auth.session = sessionId;
+    }
+    const params = {
+      auth: auth,
+      refresh_token: true // always ask for a refresh token - does nothing if unsupported
+    };
+    if (username !== undefined && username !== null) {
+      params.username = username;
+    }
+    if (password !== undefined && password !== null) {
+      params.password = password;
+    }
+    if (guestAccessToken !== undefined && guestAccessToken !== null) {
+      params.guest_access_token = guestAccessToken;
+    }
+    if (inhibitLogin !== undefined && inhibitLogin !== null) {
+      params.inhibit_login = inhibitLogin;
+    }
+    return this.registerRequest(params);
+  }
+
+  /**
+   * Register a guest account.
+   * This method returns the auth info needed to create a new authenticated client,
+   * Remember to call `setGuest(true)` on the (guest-)authenticated client, e.g:
+   * ```javascript
+   * const tmpClient = await sdk.createClient(MATRIX_INSTANCE);
+   * const { user_id, device_id, access_token } = tmpClient.registerGuest();
+   * const client = createClient({
+   *   baseUrl: MATRIX_INSTANCE,
+   *   accessToken: access_token,
+   *   userId: user_id,
+   *   deviceId: device_id,
+   * })
+   * client.setGuest(true);
+   * ```
+   *
+   * @param body - JSON HTTP body to provide.
+   * @returns Promise which resolves: JSON object that contains:
+   *                   `{ user_id, device_id, access_token, home_server }`
+   * @returns Rejects: with an error response.
+   */
+  registerGuest({
+    body
+  } = {}) {
+    return this.registerRequest(body || {}, "guest");
+  }
+
+  /**
+   * @param data - parameters for registration request
+   * @param kind - type of user to register. may be "guest"
+   * @returns Promise which resolves: to the /register response
+   * @returns Rejects: with an error response.
+   */
+  registerRequest(data, kind) {
+    const params = {};
+    if (kind) {
+      params.kind = kind;
+    }
+    return this.http.request(Method.Post, "/register", params, data);
+  }
+
+  /**
+   * Refreshes an access token using a provided refresh token. The refresh token
+   * must be valid for the current access token known to the client instance.
+   *
+   * Note that this function will not cause a logout if the token is deemed
+   * unknown by the server - the caller is responsible for managing logout
+   * actions on error.
+   * @param refreshToken - The refresh token.
+   * @returns Promise which resolves to the new token.
+   * @returns Rejects with an error response.
+   */
+  refreshToken(refreshToken) {
+    const performRefreshRequestWithPrefix = prefix => this.http.authedRequest(Method.Post, "/refresh", undefined, {
+      refresh_token: refreshToken
+    }, {
+      prefix,
+      inhibitLogoutEmit: true // we don't want to cause logout loops
+    });
+
+    // First try with the (specced) /v3/ prefix.
+    // However, before Synapse 1.72.0, Synapse incorrectly required a /v1/ prefix, so we fall
+    // back to that if the request fails, for backwards compatibility.
+    return performRefreshRequestWithPrefix(ClientPrefix.V3).catch(e => {
+      if (e.errcode === "M_UNRECOGNIZED") {
+        return performRefreshRequestWithPrefix(ClientPrefix.V1);
+      }
+      throw e;
+    });
+  }
+
+  /**
+   * @returns Promise which resolves to the available login flows
+   * @returns Rejects: with an error response.
+   */
+  loginFlows() {
+    return this.http.request(Method.Get, "/login");
+  }
+
+  /**
+   * @returns Promise which resolves to a LoginResponse object
+   * @returns Rejects: with an error response.
+   *
+   * @deprecated This method has unintuitive behaviour: it updates the `MatrixClient` instance with *some* of the
+   *    returned credentials. Instead, call {@link loginRequest} and create a new `MatrixClient` instance using the
+   *    results. See https://github.com/matrix-org/matrix-js-sdk/issues/4502.
+   */
+  login(loginType, data) {
+    return this.loginRequest(_objectSpread(_objectSpread({}, data), {}, {
+      type: loginType
+    })).then(response => {
+      if (response.access_token && response.user_id) {
+        this.http.opts.accessToken = response.access_token;
+        this.credentials = {
+          userId: response.user_id
+        };
+      }
+      return response;
+    });
+  }
+
+  /**
+   * @returns Promise which resolves to a LoginResponse object
+   * @returns Rejects: with an error response.
+   *
+   * @deprecated This method has unintuitive behaviour: it updates the `MatrixClient` instance with *some* of the
+   *   returned credentials. Instead, call {@link loginRequest} with `data.type: "m.login.password"`, and create a new
+   *   `MatrixClient` instance using the results. See https://github.com/matrix-org/matrix-js-sdk/issues/4502.
+   */
+  loginWithPassword(user, password) {
+    return this.login("m.login.password", {
+      user: user,
+      password: password
+    });
+  }
+
+  /**
+   * @param redirectUrl - The URL to redirect to after the HS
+   * authenticates with CAS.
+   * @returns The HS URL to hit to begin the CAS login process.
+   */
+  getCasLoginUrl(redirectUrl) {
+    return this.getSsoLoginUrl(redirectUrl, "cas");
+  }
+
+  /**
+   * @param redirectUrl - The URL to redirect to after the HS
+   *     authenticates with the SSO.
+   * @param loginType - The type of SSO login we are doing (sso or cas).
+   *     Defaults to 'sso'.
+   * @param idpId - The ID of the Identity Provider being targeted, optional.
+   * @param action - the SSO flow to indicate to the IdP, optional.
+   * @returns The HS URL to hit to begin the SSO login process.
+   */
+  getSsoLoginUrl(redirectUrl, loginType = "sso", idpId, action) {
+    let url = "/login/" + loginType + "/redirect";
+    if (idpId) {
+      url += "/" + idpId;
+    }
+    const params = {
+      redirectUrl,
+      [SSO_ACTION_PARAM.stable]: action,
+      [SSO_ACTION_PARAM.unstable]: action
+    };
+    return this.http.getUrl(url, params).href;
+  }
+
+  /**
+   * @param token - Login token previously received from homeserver
+   * @returns Promise which resolves to a LoginResponse object
+   * @returns Rejects: with an error response.
+   *
+   * @deprecated This method has unintuitive behaviour: it updates the `MatrixClient` instance with *some* of the
+   *   returned credentials. Instead, call {@link loginRequest} with `data.type: "m.login.token"`, and create a new
+   *   `MatrixClient` instance using the results. See https://github.com/matrix-org/matrix-js-sdk/issues/4502.
+   */
+  loginWithToken(token) {
+    return this.login("m.login.token", {
+      token: token
+    });
+  }
+
+  /**
+   * Sends a `POST /login` request to the server.
+   *
+   * If successful, this will create a new device and access token for the user.
+   *
+   * @see {@link MatrixClient.loginFlows} which makes a `GET /login` request.
+   * @see https://spec.matrix.org/v1.13/client-server-api/#post_matrixclientv3login
+   *
+   * @param data - Credentials and other details for the login request.
+   */
+  async loginRequest(data) {
+    return await this.http.authedRequest(Method.Post, "/login", undefined, data);
+  }
+
+  /**
+   * Logs out the current session.
+   * Obviously, further calls that require authorisation should fail after this
+   * method is called. The state of the MatrixClient object is not affected:
+   * it is up to the caller to either reset or destroy the MatrixClient after
+   * this method succeeds.
+   *
+   * For an OAuth2-native session (ie. one created with `oauth2ClientConfig`), this revokes the access
+   * and refresh tokens directly with the delegated auth server instead of calling the `/logout` API,
+   * since the homeserver does not own the tokens in that case.
+   *
+   * @param stopClient - whether to stop the client before logging out to prevent invalid token errors.
+   * @returns Promise which resolves: On success, the empty object `{}`
+   */
+  async logout(stopClient = false) {
+    if (stopClient) {
+      this.stopClient();
+      this.http.abort();
+    }
+    if (this.http.opts.oauth2ClientConfig) {
+      await this.http.revokeOAuthTokens();
+      return {};
+    }
+    return this.http.authedRequest(Method.Post, "/logout");
+  }
+
+  /**
+   * Deactivates the logged-in account.
+   * Obviously, further calls that require authorisation should fail after this
+   * method is called. The state of the MatrixClient object is not affected:
+   * it is up to the caller to either reset or destroy the MatrixClient after
+   * this method succeeds.
+   * @param auth - Optional. Auth data to supply for User-Interactive auth.
+   * @param erase - Optional. If set, send as `erase` attribute in the
+   * JSON request body, indicating whether the account should be erased. Defaults
+   * to false.
+   * @returns Promise which resolves: On success, the empty object
+   */
+  deactivateAccount(auth, erase) {
+    const body = {};
+    if (auth) {
+      body.auth = auth;
+    }
+    if (erase !== undefined) {
+      body.erase = erase;
+    }
+    return this.http.authedRequest(Method.Post, "/account/deactivate", undefined, body);
+  }
+
+  /**
+   * Make a request for an `m.login.token` to be issued as per
+   * https://spec.matrix.org/v1.7/client-server-api/#post_matrixclientv1loginget_token
+   *
+   * The server may require User-Interactive auth.
+   *
+   * @param auth - Optional. Auth data to supply for User-Interactive auth.
+   * @returns Promise which resolves: On success, the token response
+   * or UIA auth data.
+   */
+  async requestLoginToken(auth) {
+    const body = {
+      auth
+    };
+    return this.http.authedRequest(Method.Post, "/login/get_token", undefined,
+    // no query params
+    body, {
+      prefix: ClientPrefix.V1
+    });
+  }
+
+  /**
+   * Get the fallback URL to use for unknown interactive-auth stages.
+   *
+   * @param loginType -     the type of stage being attempted
+   * @param authSessionId - the auth session ID provided by the homeserver
+   *
+   * @returns HS URL to hit to for the fallback interface
+   */
+  getFallbackAuthUrl(loginType, authSessionId) {
+    const path = utils.encodeUri("/auth/$loginType/fallback/web", {
+      $loginType: loginType
+    });
+    return this.http.getUrl(path, {
+      session: authSessionId
+    }).href;
+  }
+
+  /**
+   * Create a new room.
+   * @param options - a list of options to pass to the /createRoom API.
+   * @returns Promise which resolves: `{room_id: {string}}`
+   * @returns Rejects: with an error response.
+   */
+  async createRoom(options) {
+    // some valid options include: room_alias_name, visibility, invite
+
+    // inject the id_access_token if inviting 3rd party addresses
+    const invitesNeedingToken = (options.invite_3pid || []).filter(i => !i.id_access_token);
+    if (invitesNeedingToken.length > 0 && this.identityServer?.getAccessToken) {
+      const identityAccessToken = await this.identityServer.getAccessToken();
+      if (identityAccessToken) {
+        for (const invite of invitesNeedingToken) {
+          invite.id_access_token = identityAccessToken;
+        }
+      }
+    }
+    return this.http.authedRequest(Method.Post, "/createRoom", undefined, options);
+  }
+
+  /**
+   * Fetches relations for a given event
+   * @param roomId - the room of the event
+   * @param eventId - the id of the event
+   * @param relationType - the rel_type of the relations requested
+   * @param eventType - the event type of the relations requested
+   * @param opts - options with optional values for the request.
+   * @returns the response, with chunk, prev_batch and, next_batch.
+   */
+  fetchRelations(roomId, eventId, relationType, eventType, opts = {
+    dir: Direction.Backward
+  }) {
+    let params = opts;
+    if (Thread.hasServerSideFwdPaginationSupport === FeatureSupport.Experimental) {
+      params = replaceParam("dir", "org.matrix.msc3715.dir", params);
+    }
+    if (this.canSupport.get(Feature.RelationsRecursion) === ServerSupport.Unstable) {
+      params = replaceParam("recurse", "org.matrix.msc3981.recurse", params);
+    }
+    const queryString = utils.encodeParams(params);
+    let templatedUrl = "/rooms/$roomId/relations/$eventId";
+    if (relationType !== null) {
+      templatedUrl += "/$relationType";
+      if (eventType !== null) {
+        templatedUrl += "/$eventType";
+      }
+    } else if (eventType !== null) {
+      this.logger.warn(`eventType: ${eventType} ignored when fetching
+            relations as relationType is null`);
+      eventType = null;
+    }
+    const path = utils.encodeUri(templatedUrl + "?" + queryString, {
+      $roomId: roomId,
+      $eventId: eventId,
+      $relationType: relationType,
+      $eventType: eventType
+    });
+    return this.http.authedRequest(Method.Get, path, undefined, undefined, {
+      prefix: ClientPrefix.V1
+    });
+  }
+
+  /**
+   * @returns Promise which resolves: TODO
+   * @returns Rejects: with an error response.
+   */
+  roomState(roomId) {
+    const path = utils.encodeUri("/rooms/$roomId/state", {
+      $roomId: roomId
+    });
+    return this.http.authedRequest(Method.Get, path);
+  }
+
+  /**
+   * Get an event in a room by its event id.
+   *
+   * @returns Promise which resolves to an object containing the event.
+   * @returns Rejects: with an error response.
+   */
+  fetchRoomEvent(roomId, eventId) {
+    const path = utils.encodeUri("/rooms/$roomId/event/$eventId", {
+      $roomId: roomId,
+      $eventId: eventId
+    });
+    return this.http.authedRequest(Method.Get, path);
+  }
+
+  /**
+   * @param includeMembership - the membership type to include in the response
+   * @param excludeMembership - the membership type to exclude from the response
+   * @param atSyncToken - the point in time, as a sync pagination token, for when the members should be returned for
+   * @returns Promise which resolves: dictionary of userid to profile information
+   * @returns Rejects: with an error response.
+   */
+  members(roomId, includeMembership, excludeMembership, atSyncToken) {
+    const queryParams = {};
+    if (includeMembership) {
+      queryParams.membership = includeMembership;
+    }
+    if (excludeMembership) {
+      queryParams.not_membership = excludeMembership;
+    }
+    if (atSyncToken) {
+      queryParams.at = atSyncToken;
+    }
+    const queryString = utils.encodeParams(queryParams);
+    const path = utils.encodeUri("/rooms/$roomId/members?" + queryString, {
+      $roomId: roomId
+    });
+    return this.http.authedRequest(Method.Get, path);
+  }
+
+  /**
+   * Upgrades a room to a new protocol version
+   * @param newVersion - The target version to upgrade to
+   * @param additionalCreators - an optional list of user IDs of users who
+   *        should have the same permissions as the user performing the
+   *        upgrade
+   * @returns Promise which resolves: Object with key 'replacement_room'
+   * @returns Rejects: with an error response.
+   */
+  upgradeRoom(roomId, newVersion, additionalCreators) {
+    const path = utils.encodeUri("/rooms/$roomId/upgrade", {
+      $roomId: roomId
+    });
+    return this.http.authedRequest(Method.Post, path, undefined, {
+      new_version: newVersion,
+      additional_creators: additionalCreators
+    });
+  }
+
+  /**
+   * Retrieve a state event.
+   * @returns Promise which resolves: TODO
+   * @returns Rejects: with an error response.
+   */
+  getStateEvent(roomId, eventType, stateKey) {
+    const pathParams = {
+      $roomId: roomId,
+      $eventType: eventType,
+      $stateKey: stateKey
+    };
+    let path = utils.encodeUri("/rooms/$roomId/state/$eventType", pathParams);
+    if (stateKey !== undefined) {
+      path = utils.encodeUri(path + "/$stateKey", pathParams);
+    }
+    return this.http.authedRequest(Method.Get, path);
+  }
+
+  /**
+   * Send a state event into a room
+   * @param roomId - ID of the room to send the event into
+   * @param eventType - type of the state event to send
+   * @param content - content of the event to send
+   * @param stateKey - the stateKey to send into the room
+   * @param opts - Options for the request function.
+   * @returns Promise which resolves: TODO
+   * @returns Rejects: with an error response.
+   */
+  async sendStateEvent(roomId, eventType, content, stateKey = "", opts = {}) {
+    const room = this.getRoom(roomId);
+    const event = new MatrixEvent({
+      room_id: roomId,
+      type: eventType,
+      state_key: stateKey,
+      content
+    });
+    await this.encryptStateEventIfNeeded(event, room ?? undefined);
+    const pathParams = {
+      $roomId: roomId,
+      $eventType: event.getWireType(),
+      $stateKey: event.getWireStateKey()
+    };
+    let path = utils.encodeUri("/rooms/$roomId/state/$eventType", pathParams);
+    if (stateKey !== undefined) {
+      path = utils.encodeUri(path + "/$stateKey", pathParams);
+    }
+    return this.http.authedRequest(Method.Put, path, undefined, event.getWireContent(), opts);
+  }
+  async encryptStateEventIfNeeded(event, room) {
+    if (!this.enableEncryptedStateEvents) {
+      return;
+    }
+
+    // If the room is unknown, we cannot encrypt for it
+    if (!room) return;
+    if (!this.cryptoBackend && this.usingExternalCrypto) {
+      // The client has opted to allow sending messages to encrypted
+      // rooms even if the room is encrypted, and we haven't set up
+      // crypto. This is useful for users of matrix-org/pantalaimon
+      return;
+    }
+    if (!this.cryptoBackend) {
+      throw new Error("This room is configured to use encryption, but your client does not support encryption.");
+    }
+
+    // Check regular encryption conditions.
+    if (!(await this.shouldEncryptEventForRoom(event, room))) {
+      return;
+    }
+
+    // If the crypto impl thinks we shouldn't encrypt, then we shouldn't.
+    // Safety: we checked the crypto impl exists above.
+    if (!(await this.cryptoBackend.isStateEncryptionEnabledInRoom(room.roomId))) {
+      return;
+    }
+
+    // Check if the event is excluded under MSC4362
+    if (["m.room.create", "m.room.member", "m.room.join_rules", "m.room.power_levels", "m.room.third_party_invite", "m.room.history_visibility", "m.room.guest_access", "m.room.encryption"].includes(event.getType())) {
+      return;
+    }
+    await this.cryptoBackend.encryptEvent(event, room);
+  }
+
+  /**
+   * @returns Promise which resolves: TODO
+   * @returns Rejects: with an error response.
+   */
+  roomInitialSync(roomId, limit) {
+    const path = utils.encodeUri("/rooms/$roomId/initialSync", {
+      $roomId: roomId
+    });
+    return this.http.authedRequest(Method.Get, path, {
+      limit: limit?.toString() ?? "30"
+    });
+  }
+
+  /**
+   * Set a marker to indicate the point in a room before which the user has read every
+   * event. This can be retrieved from room account data (the event type is `m.fully_read`)
+   * and displayed as a horizontal line in the timeline that is visually distinct to the
+   * position of the user's own read receipt.
+   * @param roomId - ID of the room that has been read
+   * @param rmEventId - ID of the event that has been read
+   * @param rrEventId - ID of the event tracked by the read receipt. This is here
+   * for convenience because the RR and the RM are commonly updated at the same time as
+   * each other. Optional.
+   * @param rpEventId - rpEvent the m.read.private read receipt event for when we
+   * don't want other users to see the read receipts. This is experimental. Optional.
+   * @returns Promise which resolves: the empty object, `{}`.
+   */
+  async setRoomReadMarkersHttpRequest(roomId, rmEventId, rrEventId, rpEventId) {
+    const path = utils.encodeUri("/rooms/$roomId/read_markers", {
+      $roomId: roomId
+    });
+    const content = {
+      [ReceiptType.FullyRead]: rmEventId,
+      [ReceiptType.Read]: rrEventId
+    };
+    if ((await this.doesServerSupportUnstableFeature("org.matrix.msc2285.stable")) || (await this.isVersionSupported("v1.4"))) {
+      content[ReceiptType.ReadPrivate] = rpEventId;
+    }
+    return this.http.authedRequest(Method.Post, path, undefined, content);
+  }
+
+  /**
+   * @returns Promise which resolves: A list of the user's current rooms
+   * @returns Rejects: with an error response.
+   */
+  getJoinedRooms() {
+    const path = utils.encodeUri("/joined_rooms", {});
+    return this.http.authedRequest(Method.Get, path);
+  }
+
+  /**
+   * Retrieve membership info. for a room.
+   * @param roomId - ID of the room to get membership for
+   * @returns Promise which resolves: A list of currently joined users
+   *                                 and their profile data.
+   * @returns Rejects: with an error response.
+   */
+  getJoinedRoomMembers(roomId) {
+    const path = utils.encodeUri("/rooms/$roomId/joined_members", {
+      $roomId: roomId
+    });
+    return this.http.authedRequest(Method.Get, path);
+  }
+
+  /**
+   * Get the public rooms list from the server. Supports pagination
+   * @param params - Options for this request
+   * @returns Promise which resolves: IPublicRoomsResponse
+   * @returns Rejects: with an error response.
+   * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
+   * @see MatrixSafetyError
+   */
+  publicRooms(_ref2 = {}) {
+    let {
+        server,
+        limit,
+        since
+      } = _ref2,
+      options = _objectWithoutProperties(_ref2, _excluded);
+    if (Object.keys(options).length === 0) {
+      const queryParams = {
+        server,
+        limit,
+        since
+      };
+      return this.http.authedRequest(Method.Get, "/publicRooms", queryParams);
+    } else {
+      const queryParams = {
+        server
+      };
+      const body = _objectSpread({
+        limit,
+        since
+      }, options);
+      return this.http.authedRequest(Method.Post, "/publicRooms", queryParams, body);
+    }
+  }
+
+  /**
+   * Create an alias to room ID mapping.
+   * @param alias - The room alias to create.
+   * @param roomId - The room ID to link the alias to.
+   * @returns Promise which resolves: an empty object `{}`
+   * @returns Rejects: with an error response.
+   */
+  createAlias(alias, roomId) {
+    const path = utils.encodeUri("/directory/room/$alias", {
+      $alias: alias
+    });
+    const data = {
+      room_id: roomId
+    };
+    return this.http.authedRequest(Method.Put, path, undefined, data);
+  }
+
+  /**
+   * Delete an alias to room ID mapping. This alias must be on your local server,
+   * and you must have sufficient access to do this operation.
+   * @param alias - The room alias to delete.
+   * @returns Promise which resolves: an empty object `{}`.
+   * @returns Rejects: with an error response.
+   */
+  deleteAlias(alias) {
+    const path = utils.encodeUri("/directory/room/$alias", {
+      $alias: alias
+    });
+    return this.http.authedRequest(Method.Delete, path);
+  }
+
+  /**
+   * Gets the local aliases for the room. Note: this includes all local aliases, unlike the
+   * curated list from the m.room.canonical_alias state event.
+   * @param roomId - The room ID to get local aliases for.
+   * @returns Promise which resolves: an object with an `aliases` property, containing an array of local aliases
+   * @returns Rejects: with an error response.
+   */
+  getLocalAliases(roomId) {
+    const path = utils.encodeUri("/rooms/$roomId/aliases", {
+      $roomId: roomId
+    });
+    const prefix = ClientPrefix.V3;
+    return this.http.authedRequest(Method.Get, path, undefined, undefined, {
+      prefix
+    });
+  }
+
+  /**
+   * Get room info for the given alias.
+   * @param alias - The room alias to resolve.
+   * @returns Promise which resolves: Object with room_id and servers.
+   * @returns Rejects: with an error response.
+   */
+  getRoomIdForAlias(alias) {
+    const path = utils.encodeUri("/directory/room/$alias", {
+      $alias: alias
+    });
+    return this.http.authedRequest(Method.Get, path);
+  }
+
+  /**
+   * Get the visibility of a room in the current HS's room directory
+   * @returns Promise which resolves: TODO
+   * @returns Rejects: with an error response.
+   */
+  getRoomDirectoryVisibility(roomId) {
+    const path = utils.encodeUri("/directory/list/room/$roomId", {
+      $roomId: roomId
+    });
+    return this.http.authedRequest(Method.Get, path);
+  }
+
+  /**
+   * Set the visibility of a room in the current HS's room directory
+   * @param visibility - "public" to make the room visible
+   *                 in the public directory, or "private" to make
+   *                 it invisible.
+   * @returns Promise which resolves: to an empty object `{}`
+   * @returns Rejects: with an error response.
+   */
+  setRoomDirectoryVisibility(roomId, visibility) {
+    const path = utils.encodeUri("/directory/list/room/$roomId", {
+      $roomId: roomId
+    });
+    return this.http.authedRequest(Method.Put, path, undefined, {
+      visibility
+    });
+  }
+
+  /**
+   * Query the user directory with a term matching user IDs, display names and domains.
+   * @param options
+   * @param options.term - the term with which to search.
+   * @param options.limit - the maximum number of results to return. The server will apply a limit if unspecified.
+   * @returns Promise which resolves: an array of results.
+   */
+  searchUserDirectory({
+    term,
+    limit
+  }) {
+    const body = {
+      search_term: term
+    };
+    if (limit !== undefined) {
+      body.limit = limit;
+    }
+    return this.http.authedRequest(Method.Post, "/user_directory/search", undefined, body);
+  }
+
+  /**
+   * Upload a file to the media repository on the homeserver.
+   *
+   * @param file - The object to upload. On a browser, something that
+   *   can be sent to XMLHttpRequest.send (typically a File).  Under node.js,
+   *   a a Buffer, String or ReadStream.
+   *
+   * @param opts -  options object
+   *
+   * @returns Promise which resolves to response object, or rejects with an error (usually a MatrixError).
+   */
+  uploadContent(file, opts) {
+    return this.http.uploadContent(file, opts);
+  }
+
+  /**
+   * Cancel a file upload in progress
+   * @param upload - The object returned from uploadContent
+   * @returns true if canceled, otherwise false
+   */
+  cancelUpload(upload) {
+    return this.http.cancelUpload(upload);
+  }
+
+  /**
+   * Get a list of all file uploads in progress
+   * @returns Array of objects representing current uploads.
+   * Currently in progress is element 0. Keys:
+   *  - promise: The promise associated with the upload
+   *  - loaded: Number of bytes uploaded
+   *  - total: Total number of bytes to upload
+   */
+  getCurrentUploads() {
+    return this.http.getCurrentUploads();
+  }
+
+  /**
+   * @param info - The kind of info to retrieve (e.g. 'displayname',
+   * 'avatar_url').
+   * @returns Promise which resolves: TODO
+   * @returns Rejects: with an error response.
+   */
+  getProfileInfo(userId, info) {
+    const path = info ? utils.encodeUri("/profile/$userId/$info", {
+      $userId: userId,
+      $info: info
+    }) : utils.encodeUri("/profile/$userId", {
+      $userId: userId
+    });
+    return this.http.authedRequest(Method.Get, path);
+  }
+
+  /**
+   * Determine if the server supports extended profiles, as described by MSC4133.
+   *
+   * @returns `true` if supported, otherwise `false`
+   */
+  async doesServerSupportExtendedProfiles() {
+    return (await this.isVersionSupported("v1.16")) || (await this.doesServerSupportUnstableFeature(UNSTABLE_MSC4133_EXTENDED_PROFILES)) || (await this.doesServerSupportUnstableFeature(STABLE_MSC4133_EXTENDED_PROFILES));
+  }
+
+  /**
+   * Get the prefix used for extended profile requests.
+   *
+   * @returns The prefix for use with `authedRequest`
+   */
+  async getExtendedProfileRequestPrefix() {
+    if ((await this.isVersionSupported("v1.16")) || (await this.doesServerSupportUnstableFeature("uk.tcpip.msc4133.stable"))) {
+      return ClientPrefix.V3;
+    }
+    return "/_matrix/client/unstable/uk.tcpip.msc4133";
+  }
+
+  /**
+   * Fetch a user's *extended* profile, which may include additional keys.
+   * Always returns all available profile fields, irrespective of what profile fields are set
+   * in the sync filter.
+   *
+   * @see https://github.com/tcpipuk/matrix-spec-proposals/blob/main/proposals/4133-extended-profiles.md
+   * @param userId The user ID to fetch the profile of.
+   * @returns A set of keys to property values.
+   *
+   * @throws An error if the server does not support MSC4133.
+   * @throws A M_NOT_FOUND error if the profile could not be found.
+   */
+  async getExtendedProfile(userId) {
+    if (!(await this.doesServerSupportExtendedProfiles())) {
+      throw new Error("Server does not support extended profiles");
+    }
+
+    // Note that this does not look at the profile cache as this will only contain keys
+    // that we included in the sync filter and this function's purpose is to return the whole profile.
+
+    return this.http.authedRequest(Method.Get, utils.encodeUri("/profile/$userId", {
+      $userId: userId
+    }), undefined, undefined, {
+      prefix: await this.getExtendedProfileRequestPrefix()
+    });
+  }
+
+  /**
+   * Fetch a specific key from the user's *extended* profile by checking local cache (which is updated from
+   * the sync) and querying the server if no data is cached locally.
+   *
+   * @see https://github.com/tcpipuk/matrix-spec-proposals/blob/main/proposals/4133-extended-profiles.md
+   * @param userId The user ID to fetch the profile of.
+   * @param key The key of the property to fetch.
+   * @returns The property value, or `undefined` if the key was not set OR the profile could not be found.
+   *
+   * @throws An error if the server does not support MSC4133.
+   */
+  async getExtendedProfileProperty(userId, key) {
+    if (!(await this.doesServerSupportExtendedProfiles())) {
+      throw new Error("Server does not support extended profiles");
+    }
+    // NOTE: We only read individual keys from a cached profile as we don't have the full profile
+    // cached, only the keys that the user has configured via their sync filter.
+    const storedProfile = await this.store.getUserProfile(userId);
+    if (storedProfile?.[key] !== undefined) {
+      return storedProfile[key];
+    }
+    let profile;
+    try {
+      profile = await this.http.authedRequest(Method.Get, utils.encodeUri("/profile/$userId/$key", {
+        $userId: userId,
+        $key: key
+      }), undefined, undefined, {
+        prefix: await this.getExtendedProfileRequestPrefix()
+      });
+    } catch (e) {
+      if (e instanceof MatrixError && e.httpStatus === 404 && e.errcode === "M_NOT_FOUND") {
+        // The key is not set on the profile (or the profile does not exist).
+        return undefined;
+      }
+      throw e;
+    }
+
+    // write through to the cache
+    await this.store.storeUserProfiles(new Map([[userId, _objectSpread(_objectSpread({}, storedProfile), profile)]]));
+    return profile[key];
+  }
+
+  /**
+   * Set a property on your *extended* profile.
+   *
+   * @see https://github.com/tcpipuk/matrix-spec-proposals/blob/main/proposals/4133-extended-profiles.md
+   * @param key The key of the property to set.
+   * @param value The value to set on the property.
+   *
+   * @throws An error if the server does not support MSC4133 OR the server disallows editing the user profile.
+   */
+  async setExtendedProfileProperty(key, value) {
+    if (!(await this.doesServerSupportExtendedProfiles())) {
+      throw new Error("Server does not support extended profiles");
+    }
+    const userId = this.getUserId();
+    await this.http.authedRequest(Method.Put, utils.encodeUri("/profile/$userId/$key", {
+      $userId: userId,
+      $key: key
+    }), undefined, {
+      [key]: value
+    }, {
+      prefix: await this.getExtendedProfileRequestPrefix()
+    });
+  }
+
+  /**
+   * Delete a property on your *extended* profile.
+   *
+   * @see https://github.com/tcpipuk/matrix-spec-proposals/blob/main/proposals/4133-extended-profiles.md
+   * @param key The key of the property to delete.
+   *
+   * @throws An error if the server does not support MSC4133 OR the server disallows editing the user profile.
+   */
+  async deleteExtendedProfileProperty(key) {
+    if (!(await this.doesServerSupportExtendedProfiles())) {
+      throw new Error("Server does not support extended profiles");
+    }
+    const userId = this.getUserId();
+    await this.http.authedRequest(Method.Delete, utils.encodeUri("/profile/$userId/$key", {
+      $userId: userId,
+      $key: key
+    }), undefined, undefined, {
+      prefix: await this.getExtendedProfileRequestPrefix()
+    });
+  }
+
+  /**
+   * Update multiple properties on your *extended* profile. This will
+   * merge with any existing keys.
+   *
+   * @see https://github.com/tcpipuk/matrix-spec-proposals/blob/main/proposals/4133-extended-profiles.md
+   * @param profile The profile object to merge with the existing profile.
+   * @returns The newly merged profile.
+   *
+   * @throws An error if the server does not support MSC4133 OR the server disallows editing the user profile.
+   */
+  async patchExtendedProfile(profile) {
+    if (!(await this.doesServerSupportExtendedProfiles())) {
+      throw new Error("Server does not support extended profiles");
+    }
+    const userId = this.getUserId();
+    return this.http.authedRequest(Method.Patch, utils.encodeUri("/profile/$userId", {
+      $userId: userId
+    }), {}, profile, {
+      prefix: await this.getExtendedProfileRequestPrefix()
+    });
+  }
+
+  /**
+   * Set multiple properties on your *extended* profile. This will completely
+   * replace the existing profile, removing any unspecified keys.
+   *
+   * @see https://github.com/tcpipuk/matrix-spec-proposals/blob/main/proposals/4133-extended-profiles.md
+   * @param profile The profile object to set.
+   *
+   * @throws An error if the server does not support MSC4133 OR the server disallows editing the user profile.
+   */
+  async setExtendedProfile(profile) {
+    if (!(await this.doesServerSupportExtendedProfiles())) {
+      throw new Error("Server does not support extended profiles");
+    }
+    const userId = this.getUserId();
+    await this.http.authedRequest(Method.Put, utils.encodeUri("/profile/$userId", {
+      $userId: userId
+    }), {}, profile, {
+      prefix: await this.getExtendedProfileRequestPrefix()
+    });
+  }
+
+  /**
+   * @returns Promise which resolves to a list of the user's threepids.
+   * @returns Rejects: with an error response.
+   */
+  getThreePids() {
+    return this.http.authedRequest(Method.Get, "/account/3pid");
+  }
+
+  /**
+   * Add a 3PID to your homeserver account. This API does not use an identity
+   * server, as the homeserver is expected to handle 3PID ownership validation.
+   *
+   * @param data - A object with 3PID validation data from having called
+   * `account/3pid/<medium>/requestToken` on the homeserver.
+   * @returns Promise which resolves: to an empty object `{}`
+   * @returns Rejects: with an error response.
+   */
+  async addThreePidOnly(data) {
+    const path = "/account/3pid/add";
+    return this.http.authedRequest(Method.Post, path, undefined, data);
+  }
+
+  /**
+   * Bind a 3PID for discovery onto an identity server via the homeserver. The
+   * identity server handles 3PID ownership validation and the homeserver records
+   * the new binding to track where all 3PIDs for the account are bound.
+   *
+   * @param data - A object with 3PID validation data from having called
+   * `validate/<medium>/requestToken` on the identity server. It should also
+   * contain `id_server` and `id_access_token` fields as well.
+   * @returns Promise which resolves: to an empty object `{}`
+   * @returns Rejects: with an error response.
+   */
+  async bindThreePid(data) {
+    const path = "/account/3pid/bind";
+    return this.http.authedRequest(Method.Post, path, undefined, data);
+  }
+
+  /**
+   * Unbind a 3PID for discovery on an identity server via the homeserver. The
+   * homeserver removes its record of the binding to keep an updated record of
+   * where all 3PIDs for the account are bound.
+   *
+   * @param medium - The threepid medium (eg. 'email')
+   * @param address - The threepid address (eg. 'bob\@example.com')
+   *        this must be as returned by getThreePids.
+   * @returns Promise which resolves: on success
+   * @returns Rejects: with an error response.
+   */
+  async unbindThreePid(medium, address) {
+    const path = "/account/3pid/unbind";
+    const data = {
+      medium,
+      address,
+      id_server: this.getIdentityServerUrl(true)
+    };
+    return this.http.authedRequest(Method.Post, path, undefined, data);
+  }
+
+  /**
+   * @param medium - The threepid medium (eg. 'email')
+   * @param address - The threepid address (eg. 'bob\@example.com')
+   *        this must be as returned by getThreePids.
+   * @returns Promise which resolves: The server response on success
+   *     (generally the empty JSON object)
+   * @returns Rejects: with an error response.
+   */
+  deleteThreePid(medium, address) {
+    const path = "/account/3pid/delete";
+    return this.http.authedRequest(Method.Post, path, undefined, {
+      medium,
+      address
+    });
+  }
+
+  /**
+   * Make a request to change your password.
+   * @param newPassword - The new desired password.
+   * @param logoutDevices - Should all sessions be logged out after the password change. Defaults to true.
+   * @returns Promise which resolves: to an empty object `{}`
+   * @returns Rejects: with an error response.
+   */
+  setPassword(authDict, newPassword, logoutDevices) {
+    const path = "/account/password";
+    const data = {
+      auth: authDict,
+      new_password: newPassword,
+      logout_devices: logoutDevices
+    };
+    return this.http.authedRequest(Method.Post, path, undefined, data);
+  }
+
+  /**
+   * Gets all devices recorded for the logged-in user
+   * @returns Promise which resolves: result object
+   * @returns Rejects: with an error response.
+   */
+  getDevices() {
+    return this.http.authedRequest(Method.Get, "/devices");
+  }
+
+  /**
+   * Gets specific device details for the logged-in user
+   * @param deviceId -  device to query
+   * @returns Promise which resolves: result object
+   * @returns Rejects: with an error response.
+   */
+  getDevice(deviceId) {
+    const path = utils.encodeUri("/devices/$device_id", {
+      $device_id: deviceId
+    });
+    return this.http.authedRequest(Method.Get, path);
+  }
+
+  /**
+   * Update the given device
+   *
+   * @param deviceId -  device to update
+   * @param body -       body of request
+   * @returns Promise which resolves: to an empty object `{}`
+   * @returns Rejects: with an error response.
+   */
+  setDeviceDetails(deviceId, body) {
+    const path = utils.encodeUri("/devices/$device_id", {
+      $device_id: deviceId
+    });
+    return this.http.authedRequest(Method.Put, path, undefined, body);
+  }
+
+  /**
+   * Delete the given device
+   *
+   * @param deviceId -  device to delete
+   * @param auth - Optional. Auth data to supply for User-Interactive auth.
+   * @returns Promise which resolves: result object
+   * @returns Rejects: with an error response.
+   */
+  deleteDevice(deviceId, auth) {
+    const path = utils.encodeUri("/devices/$device_id", {
+      $device_id: deviceId
+    });
+    const body = {};
+    if (auth) {
+      body.auth = auth;
+    }
+    return this.http.authedRequest(Method.Delete, path, undefined, body);
+  }
+
+  /**
+   * Delete multiple device
+   *
+   * @param devices - IDs of the devices to delete
+   * @param auth - Optional. Auth data to supply for User-Interactive auth.
+   * @returns Promise which resolves: result object
+   * @returns Rejects: with an error response.
+   */
+  deleteMultipleDevices(devices, auth) {
+    const body = {
+      devices
+    };
+    if (auth) {
+      body.auth = auth;
+    }
+    const path = "/delete_devices";
+    return this.http.authedRequest(Method.Post, path, undefined, body);
+  }
+
+  /**
+   * Gets all pushers registered for the logged-in user
+   *
+   * @returns Promise which resolves: Array of objects representing pushers
+   * @returns Rejects: with an error response.
+   */
+  async getPushers() {
+    const response = await this.http.authedRequest(Method.Get, "/pushers");
+
+    // Migration path for clients that connect to a homeserver that does not support
+    // MSC3881 yet, see https://github.com/matrix-org/matrix-spec-proposals/blob/kerry/remote-push-toggle/proposals/3881-remote-push-notification-toggling.md#migration
+    if (!(await this.doesServerSupportUnstableFeature("org.matrix.msc3881"))) {
+      response.pushers = response.pushers.map(pusher => {
+        if (!pusher.hasOwnProperty(PUSHER_ENABLED.name)) {
+          pusher[PUSHER_ENABLED.name] = true;
+        }
+        return pusher;
+      });
+    }
+    return response;
+  }
+
+  /**
+   * Adds a new pusher or updates an existing pusher
+   *
+   * @param pusher - Object representing a pusher
+   * @returns Promise which resolves: Empty json object on success
+   * @returns Rejects: with an error response.
+   */
+  setPusher(pusher) {
+    const path = "/pushers/set";
+    return this.http.authedRequest(Method.Post, path, undefined, pusher);
+  }
+
+  /**
+   * Removes an existing pusher
+   * @param pushKey - pushkey of pusher to remove
+   * @param appId - app_id of pusher to remove
+   * @returns Promise which resolves: Empty json object on success
+   * @returns Rejects: with an error response.
+   */
+  removePusher(pushKey, appId) {
+    const path = "/pushers/set";
+    const body = {
+      pushkey: pushKey,
+      app_id: appId,
+      kind: null // marks pusher for removal
+    };
+    return this.http.authedRequest(Method.Post, path, undefined, body);
+  }
+
+  /**
+   * Persists local notification settings
+   * @returns Promise which resolves: an empty object
+   * @returns Rejects: with an error response.
+   */
+  setLocalNotificationSettings(deviceId, notificationSettings) {
+    const key = `${LOCAL_NOTIFICATION_SETTINGS_PREFIX.name}.${deviceId}`;
+    return this.setAccountData(key, notificationSettings);
+  }
+
+  /**
+   * Get the push rules for the account from the server.
+   * @returns Promise which resolves to the push rules.
+   * @returns Rejects: with an error response.
+   */
+  getPushRules() {
+    return this.http.authedRequest(Method.Get, "/pushrules/").then(rules => {
+      this.setPushRules(rules);
+      return this.pushRules;
+    });
+  }
+
+  /**
+   * Update the push rules for the account. This should be called whenever
+   * updated push rules are available.
+   */
+  setPushRules(rules) {
+    // Fix-up defaults, if applicable.
+    this.pushRules = PushProcessor.rewriteDefaultRules(this.logger, rules, this.getUserId());
+    // Pre-calculate any necessary caches.
+    this.pushProcessor.updateCachedPushRuleKeys(this.pushRules);
+  }
+
+  /**
+   * @returns Promise which resolves: an empty object `{}`
+   * @returns Rejects: with an error response.
+   */
+  addPushRule(scope, kind, ruleId, body) {
+    // NB. Scope not uri encoded because devices need the '/'
+    const path = utils.encodeUri("/pushrules/" + scope + "/$kind/$ruleId", {
+      $kind: kind,
+      $ruleId: ruleId
+    });
+    return this.http.authedRequest(Method.Put, path, undefined, body);
+  }
+
+  /**
+   * @returns Promise which resolves: an empty object `{}`
+   * @returns Rejects: with an error response.
+   */
+  deletePushRule(scope, kind, ruleId) {
+    // NB. Scope not uri encoded because devices need the '/'
+    const path = utils.encodeUri("/pushrules/" + scope + "/$kind/$ruleId", {
+      $kind: kind,
+      $ruleId: ruleId
+    });
+    return this.http.authedRequest(Method.Delete, path);
+  }
+
+  /**
+   * Enable or disable a push notification rule.
+   * @returns Promise which resolves: to an empty object `{}`
+   * @returns Rejects: with an error response.
+   */
+  setPushRuleEnabled(scope, kind, ruleId, enabled) {
+    const path = utils.encodeUri("/pushrules/" + scope + "/$kind/$ruleId/enabled", {
+      $kind: kind,
+      $ruleId: ruleId
+    });
+    return this.http.authedRequest(Method.Put, path, undefined, {
+      enabled: enabled
+    });
+  }
+
+  /**
+   * Set the actions for a push notification rule.
+   * @returns Promise which resolves: to an empty object `{}`
+   * @returns Rejects: with an error response.
+   */
+  setPushRuleActions(scope, kind, ruleId, actions) {
+    const path = utils.encodeUri("/pushrules/" + scope + "/$kind/$ruleId/actions", {
+      $kind: kind,
+      $ruleId: ruleId
+    });
+    return this.http.authedRequest(Method.Put, path, undefined, {
+      actions: actions
+    });
+  }
+
+  /**
+   * Perform a server-side search.
+   * @param params
+   * @param params.next_batch - the batch token to pass in the query string
+   * @param params.body - the JSON object to pass to the request body.
+   * @param abortSignal - optional signal used to cancel the http request.
+   * @returns Promise which resolves to the search response object.
+   * @returns Rejects: with an error response.
+   */
+  search({
+    body,
+    next_batch: nextBatch
+  }, abortSignal) {
+    const queryParams = {};
+    if (nextBatch) {
+      queryParams.next_batch = nextBatch;
+    }
+    return this.http.authedRequest(Method.Post, "/search", queryParams, body, {
+      abortSignal
+    });
+  }
+
+  /**
+   * Upload keys
+   *
+   * @param content -  body of upload request
+   *
+   * @param opts - this method no longer takes any opts,
+   *  used to take opts.device_id but this was not removed from the spec as a redundant parameter
+   *
+   * @returns Promise which resolves: result object. Rejects: with
+   *     an error response ({@link MatrixError}).
+   */
+  uploadKeysRequest(content, opts) {
+    return this.http.authedRequest(Method.Post, "/keys/upload", undefined, content);
+  }
+  uploadKeySignatures(content) {
+    return this.http.authedRequest(Method.Post, "/keys/signatures/upload", undefined, content);
+  }
+
+  /**
+   * Download device keys
+   *
+   * @param userIds -  list of users to get keys for
+   *
+   * @param token - sync token to pass in the query request, to help
+   *   the HS give the most recent results
+   *
+   * @returns Promise which resolves: result object. Rejects: with
+   *     an error response ({@link MatrixError}).
+   */
+  downloadKeysForUsers(userIds, {
+    token
+  } = {}) {
+    const content = {
+      device_keys: {}
+    };
+    if (token !== undefined) {
+      content.token = token;
+    }
+    userIds.forEach(u => {
+      content.device_keys[u] = [];
+    });
+    return this.http.authedRequest(Method.Post, "/keys/query", undefined, content);
+  }
+
+  /**
+   * Claim one-time keys
+   *
+   * @param devices -  a list of [userId, deviceId] pairs
+   *
+   * @param keyAlgorithm -  desired key type
+   *
+   * @param timeout - the time (in milliseconds) to wait for keys from remote
+   *     servers
+   *
+   * @returns Promise which resolves: result object. Rejects: with
+   *     an error response ({@link MatrixError}).
+   */
+  claimOneTimeKeys(devices, keyAlgorithm = "signed_curve25519", timeout) {
+    const queries = {};
+    if (keyAlgorithm === undefined) {
+      keyAlgorithm = "signed_curve25519";
+    }
+    for (const [userId, deviceId] of devices) {
+      const query = queries[userId] || {};
+      safeSet(queries, userId, query);
+      safeSet(query, deviceId, keyAlgorithm);
+    }
+    const content = {
+      one_time_keys: queries
+    };
+    if (timeout) {
+      content.timeout = timeout;
+    }
+    const path = "/keys/claim";
+    return this.http.authedRequest(Method.Post, path, undefined, content);
+  }
+
+  /**
+   * Ask the server for a list of users who have changed their device lists
+   * between a pair of sync tokens
+   *
+   *
+   * @returns Promise which resolves: result object. Rejects: with
+   *     an error response ({@link MatrixError}).
+   */
+  getKeyChanges(oldToken, newToken) {
+    const qps = {
+      from: oldToken,
+      to: newToken
+    };
+    return this.http.authedRequest(Method.Get, "/keys/changes", qps);
+  }
+  uploadDeviceSigningKeys(auth, keys) {
+    // API returns empty object
+    const data = Object.assign({}, keys);
+    if (auth) Object.assign(data, {
+      auth
+    });
+    return this.http.authedRequest(Method.Post, "/keys/device_signing/upload", undefined, data, {
+      prefix: ClientPrefix.Unstable
+    });
+  }
+
+  /**
+   * Register with an identity server using the OpenID token from the user's
+   * Homeserver, which can be retrieved via
+   * {@link MatrixClient#getOpenIdToken}.
+   *
+   * Note that the `/account/register` endpoint (as well as IS authentication in
+   * general) was added as part of the v2 API version.
+   *
+   * @returns Promise which resolves: with object containing an Identity
+   * Server access token.
+   * @returns Rejects: with an error response.
+   */
+  registerWithIdentityServer(hsOpenIdToken) {
+    if (!this.idBaseUrl) {
+      throw new Error("No identity server base URL set");
+    }
+    const uri = this.http.getUrl("/account/register", undefined, IdentityPrefix.V2, this.idBaseUrl);
+    return this.http.requestOtherUrl(Method.Post, uri, hsOpenIdToken);
+  }
+
+  /**
+   * Requests an email verification token directly from an identity server.
+   *
+   * This API is used as part of binding an email for discovery on an identity
+   * server. The validation data that results should be passed to the
+   * `bindThreePid` method to complete the binding process.
+   *
+   * @param email - The email address to request a token for
+   * @param clientSecret - A secret binary string generated by the client.
+   *                 It is recommended this be around 16 ASCII characters.
+   * @param sendAttempt - If an identity server sees a duplicate request
+   *                 with the same sendAttempt, it will not send another email.
+   *                 To request another email to be sent, use a larger value for
+   *                 the sendAttempt param as was used in the previous request.
+   * @param nextLink - Optional If specified, the client will be redirected
+   *                 to this link after validation.
+   * @param identityAccessToken - The `access_token` field of the identity
+   * server `/account/register` response (see {@link registerWithIdentityServer}).
+   *
+   * @returns Promise which resolves: TODO
+   * @returns Rejects: with an error response.
+   * @throws Error if no identity server is set
+   */
+  requestEmailToken(email, clientSecret, sendAttempt, nextLink, identityAccessToken) {
+    const params = {
+      client_secret: clientSecret,
+      email: email,
+      send_attempt: sendAttempt?.toString()
+    };
+    if (nextLink) {
+      params.next_link = nextLink;
+    }
+    return this.http.idServerRequest(Method.Post, "/validate/email/requestToken", params, IdentityPrefix.V2, identityAccessToken);
+  }
+
+  /**
+   * Requests a MSISDN verification token directly from an identity server.
+   *
+   * This API is used as part of binding a MSISDN for discovery on an identity
+   * server. The validation data that results should be passed to the
+   * `bindThreePid` method to complete the binding process.
+   *
+   * @param phoneCountry - The ISO 3166-1 alpha-2 code for the country in
+   *                 which phoneNumber should be parsed relative to.
+   * @param phoneNumber - The phone number, in national or international
+   *                 format
+   * @param clientSecret - A secret binary string generated by the client.
+   *                 It is recommended this be around 16 ASCII characters.
+   * @param sendAttempt - If an identity server sees a duplicate request
+   *                 with the same sendAttempt, it will not send another SMS.
+   *                 To request another SMS to be sent, use a larger value for
+   *                 the sendAttempt param as was used in the previous request.
+   * @param nextLink - Optional If specified, the client will be redirected
+   *                 to this link after validation.
+   * @param identityAccessToken - The `access_token` field of the Identity
+   * Server `/account/register` response (see {@link registerWithIdentityServer}).
+   *
+   * @returns Promise which resolves to an object with a sid string
+   * @returns Rejects: with an error response.
+   * @throws Error if no identity server is set
+   */
+  requestMsisdnToken(phoneCountry, phoneNumber, clientSecret, sendAttempt, nextLink, identityAccessToken) {
+    const params = {
+      client_secret: clientSecret,
+      country: phoneCountry,
+      phone_number: phoneNumber,
+      send_attempt: sendAttempt?.toString()
+    };
+    if (nextLink) {
+      params.next_link = nextLink;
+    }
+    return this.http.idServerRequest(Method.Post, "/validate/msisdn/requestToken", params, IdentityPrefix.V2, identityAccessToken);
+  }
+
+  /**
+   * Submits a MSISDN token to the identity server
+   *
+   * This is used when submitting the code sent by SMS to a phone number.
+   * The identity server has an equivalent API for email but the js-sdk does
+   * not expose this, since email is normally validated by the user clicking
+   * a link rather than entering a code.
+   *
+   * @param sid - The sid given in the response to requestToken
+   * @param clientSecret - A secret binary string generated by the client.
+   *                 This must be the same value submitted in the requestToken call.
+   * @param msisdnToken - The MSISDN token, as entered by the user.
+   * @param identityAccessToken - The `access_token` field of the Identity
+   * Server `/account/register` response (see {@link registerWithIdentityServer}).
+   * Some legacy identity servers had no authentication here.
+   *
+   * @returns Promise which resolves: Object, containing success boolean.
+   * @returns Rejects: with an error response.
+   * @throws Error if No identity server is set
+   */
+  submitMsisdnToken(sid, clientSecret, msisdnToken, identityAccessToken) {
+    const params = {
+      sid: sid,
+      client_secret: clientSecret,
+      token: msisdnToken
+    };
+    return this.http.idServerRequest(Method.Post, "/validate/msisdn/submitToken", params, IdentityPrefix.V2, identityAccessToken ?? undefined);
+  }
+
+  /**
+   * Submits a MSISDN token to an arbitrary URL.
+   *
+   * This is used when submitting the code sent by SMS to a phone number in the
+   * newer 3PID flow where the homeserver validates 3PID ownership (as part of
+   * `requestAdd3pidMsisdnToken`). The homeserver response may include a
+   * `submit_url` to specify where the token should be sent, and this helper can
+   * be used to pass the token to this URL.
+   *
+   * @param url - The URL to submit the token to
+   * @param sid - The sid given in the response to requestToken
+   * @param clientSecret - A secret binary string generated by the client.
+   *                 This must be the same value submitted in the requestToken call.
+   * @param msisdnToken - The MSISDN token, as entered by the user.
+   *
+   * @returns Promise which resolves: Object, containing success boolean.
+   * @returns Rejects: with an error response.
+   */
+  submitMsisdnTokenOtherUrl(url, sid, clientSecret, msisdnToken) {
+    const params = {
+      sid: sid,
+      client_secret: clientSecret,
+      token: msisdnToken
+    };
+    return this.http.requestOtherUrl(Method.Post, url, params);
+  }
+
+  /**
+   * Gets the V2 hashing information from the identity server. Primarily useful for
+   * lookups.
+   * @param identityAccessToken - The access token for the identity server.
+   * @returns The hashing information for the identity server.
+   */
+  getIdentityHashDetails(identityAccessToken) {
+    return this.http.idServerRequest(Method.Get, "/hash_details", undefined, IdentityPrefix.V2, identityAccessToken);
+  }
+
+  /**
+   * Performs a hashed lookup of addresses against the identity server. This is
+   * only supported on identity servers which have at least the version 2 API.
+   * @param addressPairs - An array of 2 element arrays.
+   * The first element of each pair is the address, the second is the 3PID medium.
+   * Eg: `["email@example.org", "email"]`
+   * @param identityAccessToken - The access token for the identity server.
+   * @returns A collection of address mappings to
+   * found MXIDs. Results where no user could be found will not be listed.
+   */
+  async identityHashedLookup(addressPairs, identityAccessToken) {
+    const params = {
+      // addresses: ["email@example.org", "10005550000"],
+      // algorithm: "sha256",
+      // pepper: "abc123"
+    };
+
+    // Get hash information first before trying to do a lookup
+    const hashes = await this.getIdentityHashDetails(identityAccessToken);
+    if (!hashes || !hashes["lookup_pepper"] || !hashes["algorithms"]) {
+      throw new Error("Unsupported identity server: bad response");
+    }
+    params["pepper"] = hashes["lookup_pepper"];
+    const localMapping = {
+      // hashed identifier => plain text address
+      // For use in this function's return format
+    };
+
+    // When picking an algorithm, we pick the hashed over no hashes
+    if (hashes["algorithms"].includes("sha256")) {
+      params["addresses"] = await Promise.all(addressPairs.map(async p => {
+        const addr = p[0].toLowerCase(); // lowercase to get consistent hashes
+        const med = p[1].toLowerCase();
+        const hashBuffer = await sha256(`${addr} ${med} ${params["pepper"]}`);
+        const hashed = encodeUnpaddedBase64Url(hashBuffer);
+
+        // Map the hash to a known (case-sensitive) address. We use the case
+        // sensitive version because the caller might be expecting that.
+        localMapping[hashed] = p[0];
+        return hashed;
+      }));
+      params["algorithm"] = "sha256";
+    } else if (hashes["algorithms"].includes("none")) {
+      params["addresses"] = addressPairs.map(p => {
+        const addr = p[0].toLowerCase(); // lowercase to get consistent hashes
+        const med = p[1].toLowerCase();
+        const unhashed = `${addr} ${med}`;
+        // Map the unhashed values to a known (case-sensitive) address. We use
+        // the case-sensitive version because the caller might be expecting that.
+        localMapping[unhashed] = p[0];
+        return unhashed;
+      });
+      params["algorithm"] = "none";
+    } else {
+      throw new Error("Unsupported identity server: unknown hash algorithm");
+    }
+    const response = await this.http.idServerRequest(Method.Post, "/lookup", params, IdentityPrefix.V2, identityAccessToken);
+    if (!response?.["mappings"]) return []; // no results
+
+    const foundAddresses = [];
+    for (const hashed of Object.keys(response["mappings"])) {
+      const mxid = response["mappings"][hashed];
+      const plainAddress = localMapping[hashed];
+      if (!plainAddress) {
+        throw new Error("Identity server returned more results than expected");
+      }
+      foundAddresses.push({
+        address: plainAddress,
+        mxid
+      });
+    }
+    return foundAddresses;
+  }
+
+  /**
+   * Looks up the public Matrix ID mapping for a given 3rd party
+   * identifier from the identity server
+   *
+   * @param medium - The medium of the threepid, eg. 'email'
+   * @param address - The textual address of the threepid
+   * @param identityAccessToken - The `access_token` field of the Identity
+   * Server `/account/register` response (see {@link registerWithIdentityServer}).
+   *
+   * @returns Promise which resolves: A threepid mapping
+   *                                 object or the empty object if no mapping
+   *                                 exists
+   * @returns Rejects: with an error response.
+   */
+  async lookupThreePid(medium, address, identityAccessToken) {
+    // Note: we're using the V2 API by calling this function, but our
+    // function contract requires a V1 response. We therefore have to
+    // convert it manually.
+    const response = await this.identityHashedLookup([[address, medium]], identityAccessToken);
+    const result = response.find(p => p.address === address);
+    if (!result) {
+      return {};
+    }
+    const mapping = {
+      address,
+      medium,
+      mxid: result.mxid
+
+      // We can't reasonably fill these parameters:
+      // not_before
+      // not_after
+      // ts
+      // signatures
+    };
+    return mapping;
+  }
+
+  /**
+   * Looks up the public Matrix ID mappings for multiple 3PIDs.
+   *
+   * @param query - Array of arrays containing
+   * [medium, address]
+   * @param identityAccessToken - The `access_token` field of the Identity
+   * Server `/account/register` response (see {@link registerWithIdentityServer}).
+   *
+   * @returns Promise which resolves: Lookup results from IS.
+   * @returns Rejects: with an error response.
+   */
+  async bulkLookupThreePids(query, identityAccessToken) {
+    // Note: we're using the V2 API by calling this function, but our
+    // function contract requires a V1 response. We therefore have to
+    // convert it manually.
+    const response = await this.identityHashedLookup(
+    // We have to reverse the query order to get [address, medium] pairs
+    query.map(p => [p[1], p[0]]), identityAccessToken);
+    const v1results = [];
+    for (const mapping of response) {
+      const originalQuery = query.find(p => p[1] === mapping.address);
+      if (!originalQuery) {
+        throw new Error("Identity sever returned unexpected results");
+      }
+      v1results.push([originalQuery[0],
+      // medium
+      mapping.address, mapping.mxid]);
+    }
+    return {
+      threepids: v1results
+    };
+  }
+
+  /**
+   * Get account info from the identity server. This is useful as a neutral check
+   * to verify that other APIs are likely to approve access by testing that the
+   * token is valid, terms have been agreed, etc.
+   *
+   * @param identityAccessToken - The `access_token` field of the Identity
+   * Server `/account/register` response (see {@link registerWithIdentityServer}).
+   *
+   * @returns Promise which resolves: an object with account info.
+   * @returns Rejects: with an error response.
+   */
+  getIdentityAccount(identityAccessToken) {
+    return this.http.idServerRequest(Method.Get, "/account", undefined, IdentityPrefix.V2, identityAccessToken);
+  }
+
+  /**
+   * Send an event to a specific list of devices.
+   * This is a low-level API that simply wraps the HTTP API
+   * call to send to-device messages. We recommend using
+   * queueToDevice() which is a higher level API.
+   *
+   * @param eventType -  type of event to send
+   *    content to send. Map from user_id to device_id to content object.
+   * @param txnId -     transaction id. One will be made up if not
+   *    supplied.
+   * @returns Promise which resolves: to an empty object `{}`
+   */
+  sendToDevice(eventType, contentMap, txnId) {
+    const path = utils.encodeUri("/sendToDevice/$eventType/$txnId", {
+      $eventType: eventType,
+      $txnId: txnId ? txnId : this.makeTxnId()
+    });
+    const body = {
+      messages: utils.recursiveMapToObject(contentMap)
+    };
+    const targets = new Map();
+    for (const [userId, deviceMessages] of contentMap) {
+      targets.set(userId, Array.from(deviceMessages.keys()));
+    }
+    this.logger.debug(`PUT ${path}`, targets);
+    return this.http.authedRequest(Method.Put, path, undefined, body);
+  }
+
+  /**
+   * This will encrypt the payload for all devices in the list and will queue it.
+   * The type of the sent to-device message will be `m.room.encrypted`.
+   * @param eventType - The type of event to send
+   * @param devices - The list of devices to send the event to.
+   * @param payload - The payload to send. This will be encrypted.
+   * @returns Promise which resolves once queued there is no error feedback when sending fails.
+   */
+  async encryptAndSendToDevice(eventType, devices, payload) {
+    if (!this.cryptoBackend) {
+      throw new Error("Cannot encrypt to device event, your client does not support encryption.");
+    }
+    const batch = await this.cryptoBackend.encryptToDeviceMessages(eventType, devices, payload);
+
+    // TODO The batch mechanism removes all possibility to get error feedbacks..
+    // We might want instead to do the API call directly and pass the errors back.
+    await this.queueToDevice(batch);
+  }
+
+  /**
+   * Sends events directly to specific devices using Matrix's to-device
+   * messaging system. The batch will be split up into appropriately sized
+   * batches for sending and stored in the store so they can be retried
+   * later if they fail to send. Retries will happen automatically.
+   * @param batch - The to-device messages to send
+   */
+  queueToDevice(batch) {
+    return this.toDeviceMessageQueue.queueBatch(batch);
+  }
+
+  /**
+   * Get the third party protocols that can be reached using
+   * this HS
+   * @returns Promise which resolves to the result object
+   */
+  getThirdpartyProtocols() {
+    return this.http.authedRequest(Method.Get, "/thirdparty/protocols").then(response => {
+      // sanity check
+      if (!response || typeof response !== "object") {
+        throw new Error(`/thirdparty/protocols did not return an object: ${response}`);
+      }
+      return response;
+    });
+  }
+
+  /**
+   * Get information on how a specific place on a third party protocol
+   * may be reached.
+   * @param protocol - The protocol given in getThirdpartyProtocols()
+   * @param params - Protocol-specific parameters, as given in the
+   *                        response to getThirdpartyProtocols()
+   * @returns Promise which resolves to the result object
+   */
+  getThirdpartyLocation(protocol, params) {
+    const path = utils.encodeUri("/thirdparty/location/$protocol", {
+      $protocol: protocol
+    });
+    return this.http.authedRequest(Method.Get, path, params);
+  }
+
+  /**
+   * Get information on how a specific user on a third party protocol
+   * may be reached.
+   * @param protocol - The protocol given in getThirdpartyProtocols()
+   * @param params - Protocol-specific parameters, as given in the
+   *                        response to getThirdpartyProtocols()
+   * @returns Promise which resolves to the result object
+   */
+  getThirdpartyUser(protocol, params) {
+    const path = utils.encodeUri("/thirdparty/user/$protocol", {
+      $protocol: protocol
+    });
+    return this.http.authedRequest(Method.Get, path, params);
+  }
+  getTerms(serviceType, baseUrl) {
+    const url = this.termsUrlForService(serviceType, baseUrl);
+    return this.http.requestOtherUrl(Method.Get, url);
+  }
+  agreeToTerms(serviceType, baseUrl, accessToken, termsUrls) {
+    const url = this.termsUrlForService(serviceType, baseUrl);
+    const headers = {
+      Authorization: "Bearer " + accessToken
+    };
+    return this.http.requestOtherUrl(Method.Post, url, {
+      user_accepts: termsUrls
+    }, {
+      headers
+    });
+  }
+
+  /**
+   * Reports an event as inappropriate to the server, which may then notify the appropriate people.
+   * @param roomId - The room in which the event being reported is located.
+   * @param eventId - The event to report.
+   * @param score - The score to rate this content as where -100 is most offensive and 0 is inoffensive.
+   * @param reason - The reason the content is being reported. May be blank.
+   * @returns Promise which resolves to an empty object if successful
+   */
+  reportEvent(roomId, eventId, score, reason) {
+    const path = utils.encodeUri("/rooms/$roomId/report/$eventId", {
+      $roomId: roomId,
+      $eventId: eventId
+    });
+    return this.http.authedRequest(Method.Post, path, undefined, {
+      score,
+      reason
+    });
+  }
+
+  /**
+   * Reports a room as inappropriate to the server, which may then notify the appropriate people.
+   *
+   * This API was introduced in Matrix v1.13.
+   *
+   * @param roomId - The room being reported.
+   * @param reason - The reason the room is being reported. May be blank.
+   * @returns Promise which resolves to an empty object if successful
+   */
+  reportRoom(roomId, reason) {
+    const path = utils.encodeUri("/rooms/$roomId/report", {
+      $roomId: roomId
+    });
+    return this.http.authedRequest(Method.Post, path, undefined, {
+      reason
+    });
+  }
+
+  /**
+   * Fetches or paginates a room hierarchy asmatrix-js-sdk/spec/unit/matrix-client.spec.ts defined by MSC2946.
+   * Falls back gracefully to sourcing its data from `getSpaceSummary` if this API is not yet supported by the server.
+   * @param roomId - The ID of the space-room to use as the root of the summary.
+   * @param limit - The maximum number of rooms to return per page.
+   * @param maxDepth - The maximum depth in the tree from the root room to return.
+   * @param suggestedOnly - Whether to only return rooms with suggested=true.
+   * @param fromToken - The opaque token to paginate a previous request.
+   * @returns the response, with next_batch & rooms fields.
+   */
+  getRoomHierarchy(roomId, limit, maxDepth, suggestedOnly = false, fromToken) {
+    const path = utils.encodeUri("/rooms/$roomId/hierarchy", {
+      $roomId: roomId
+    });
+    const queryParams = {
+      suggested_only: String(suggestedOnly),
+      max_depth: maxDepth?.toString(),
+      from: fromToken,
+      limit: limit?.toString()
+    };
+    return this.http.authedRequest(Method.Get, path, queryParams, undefined, {
+      prefix: ClientPrefix.V1
+    }).catch(e => {
+      if (e.errcode === "M_UNRECOGNIZED") {
+        // fall back to the prefixed hierarchy API.
+        return this.http.authedRequest(Method.Get, path, queryParams, undefined, {
+          prefix: "/_matrix/client/unstable/org.matrix.msc2946"
+        });
+      }
+      throw e;
+    });
+  }
+
+  /**
+   * Creates a new file tree space with the given name. The client will pick
+   * defaults for how it expects to be able to support the remaining API offered
+   * by the returned class.
+   *
+   * Note that this is UNSTABLE and may have breaking changes without notice.
+   * @param name - The name of the tree space.
+   * @returns Promise which resolves to the created space.
+   */
+  async unstableCreateFileTree(name) {
+    const {
+      room_id: roomId
+    } = await this.createRoom({
+      name: name,
+      preset: Preset.PrivateChat,
+      power_level_content_override: _objectSpread(_objectSpread({}, DEFAULT_TREE_POWER_LEVELS_TEMPLATE), {}, {
+        users: {
+          [this.getUserId()]: 100
+        }
+      }),
+      creation_content: {
+        [RoomCreateTypeField]: RoomType.Space
+      },
+      initial_state: [{
+        type: UNSTABLE_MSC3088_PURPOSE.name,
+        state_key: UNSTABLE_MSC3089_TREE_SUBTYPE.name,
+        content: {
+          [UNSTABLE_MSC3088_ENABLED.name]: true
+        }
+      }, {
+        type: EventType.RoomEncryption,
+        state_key: "",
+        content: {
+          algorithm: "m.megolm.v1.aes-sha2"
+        }
+      }]
+    });
+    return new MSC3089TreeSpace(this, roomId);
+  }
+
+  /**
+   * Gets a reference to a tree space, if the room ID given is a tree space. If the room
+   * does not appear to be a tree space then null is returned.
+   *
+   * Note that this is UNSTABLE and may have breaking changes without notice.
+   * @param roomId - The room ID to get a tree space reference for.
+   * @returns The tree space, or null if not a tree space.
+   */
+  unstableGetFileTreeSpace(roomId) {
+    const room = this.getRoom(roomId);
+    if (room?.getMyMembership() !== KnownMembership.Join) return null;
+    const createEvent = room.currentState.getStateEvents(EventType.RoomCreate, "");
+    const purposeEvent = room.currentState.getStateEvents(UNSTABLE_MSC3088_PURPOSE.name, UNSTABLE_MSC3089_TREE_SUBTYPE.name);
+    if (!createEvent) throw new Error("Expected single room create event");
+    if (!purposeEvent?.getContent()?.[UNSTABLE_MSC3088_ENABLED.name]) return null;
+    if (createEvent.getContent()?.[RoomCreateTypeField] !== RoomType.Space) return null;
+    return new MSC3089TreeSpace(this, roomId);
+  }
+
+  /**
+   * Perform a single MSC3575 sliding sync request.
+   * @param req - The request to make.
+   * @param proxyBaseUrl - The base URL for the sliding sync proxy.
+   * @param abortSignal - Optional signal to abort request mid-flight.
+   * @returns The sliding sync response, or a standard error.
+   * @throws on non 2xx status codes with an object with a field "httpStatus":number.
+   */
+  slidingSync(req, proxyBaseUrl, abortSignal) {
+    const qps = {};
+    if (req.pos) {
+      qps.pos = req.pos;
+      delete req.pos;
+    }
+    if (req.timeout) {
+      qps.timeout = req.timeout;
+      delete req.timeout;
+    }
+    const clientTimeout = req.clientTimeout;
+    delete req.clientTimeout;
+    return this.http.authedRequest(Method.Post, "/sync", qps, req, {
+      prefix: "/_matrix/client/unstable/org.matrix.simplified_msc3575",
+      baseUrl: proxyBaseUrl,
+      localTimeoutMs: clientTimeout,
+      abortSignal
+    });
+  }
+
+  /**
+   * A helper to determine thread support
+   * @returns a boolean to determine if threads are enabled
+   */
+  supportsThreads() {
+    return this.clientOpts?.threadSupport || false;
+  }
+
+  /**
+   * A helper to determine intentional mentions support
+   * @returns a boolean to determine if intentional mentions are enabled on the server
+   * @experimental
+   */
+  supportsIntentionalMentions() {
+    return this.canSupport.get(Feature.IntentionalMentions) !== ServerSupport.Unsupported;
+  }
+
+  /**
+   * Fetches the summary of a room.
+   * https://spec.matrix.org/latest/client-server-api/#get_matrixclientv1room_summaryroomidoralias
+   *
+   * Uses the initial version of MSC3266, as implemented in older versions of Synapse, unless the
+   * server advertises support for the spec version which stabilised it.
+   *
+   * @param roomIdOrAlias - The ID or alias of the room to get the summary of.
+   * @param via - The servers to attempt to request the summary from, when the local server cannot
+   *              generate it (for instance, because it has no local user in the room).
+   */
+  async getRoomSummary(roomIdOrAlias, via) {
+    return fetchRoomSummary(this.http, await this.getVersions(), roomIdOrAlias, via);
+  }
+
+  /**
+   * Processes a list of threaded events and adds them to their respective timelines
+   * @param room - the room the adds the threaded events
+   * @param threadedEvents - an array of the threaded events
+   * @param toStartOfTimeline - the direction in which we want to add the events
+   */
+  processThreadEvents(room, threadedEvents, toStartOfTimeline) {
+    room.processThreadedEvents(threadedEvents, toStartOfTimeline);
+  }
+
+  /**
+   * Processes a list of thread roots and creates a thread model
+   * @param room - the room to create the threads in
+   * @param threadedEvents - an array of thread roots
+   * @param toStartOfTimeline - the direction
+   */
+  processThreadRoots(room, threadedEvents, toStartOfTimeline) {
+    if (!this.supportsThreads()) return;
+    room.processThreadRoots(threadedEvents, toStartOfTimeline);
+  }
+  processBeaconEvents(room, events) {
+    this.processAggregatedTimelineEvents(room, events);
+  }
+
+  /**
+   * Calls aggregation functions for event types that are aggregated
+   * Polls and location beacons
+   * @param room - room the events belong to
+   * @param events - timeline events to be processed
+   * @returns
+   */
+  processAggregatedTimelineEvents(room, events) {
+    if (!events?.length) return;
+    if (!room) return;
+    void room.currentState.processBeaconEvents(events, this);
+    void room.processPollEvents(events);
+  }
+
+  /**
+   * Fetches information about the user for the configured access token.
+   */
+  async whoami() {
+    return this.http.authedRequest(Method.Get, "/account/whoami");
+  }
+
+  /**
+   * Find the event_id closest to the given timestamp in the given direction.
+   * @returns Resolves: A promise of an object containing the event_id and
+   *    origin_server_ts of the closest event to the timestamp in the given direction
+   * @returns Rejects: when the request fails (module:http-api.MatrixError)
+   */
+  async timestampToEvent(roomId, timestamp, dir) {
+    const path = utils.encodeUri("/rooms/$roomId/timestamp_to_event", {
+      $roomId: roomId
+    });
+    const queryParams = {
+      ts: timestamp.toString(),
+      dir: dir
+    };
+    try {
+      return await this.http.authedRequest(Method.Get, path, queryParams, undefined, {
+        prefix: ClientPrefix.V1
+      });
+    } catch (err) {
+      // Fallback to the prefixed unstable endpoint. Since the stable endpoint is
+      // new, we should also try the unstable endpoint before giving up. We can
+      // remove this fallback request in a year (remove after 2023-11-28).
+      if (err.errcode === "M_UNRECOGNIZED" && (
+      // XXX: The 400 status code check should be removed in the future
+      // when Synapse is compliant with MSC3743.
+      err.httpStatus === 400 ||
+      // This the correct standard status code for an unsupported
+      // endpoint according to MSC3743. Not Found and Method Not Allowed
+      // both indicate that this endpoint+verb combination is
+      // not supported.
+      err.httpStatus === 404 || err.httpStatus === 405)) {
+        return await this.http.authedRequest(Method.Get, path, queryParams, undefined, {
+          prefix: "/_matrix/client/unstable/org.matrix.msc3030"
+        });
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Discover and validate the auth metadata for the OAuth 2.0 API.
+   *
+   * When successful, validated metadata is returned.
+   *
+   * @returns validated authentication metadata
+   * @throws when delegated auth config is invalid or unreachable
+   */
+  async getAuthMetadata() {
+    const authMetadata = await this.http.request(Method.Get, "/auth_metadata", undefined, undefined, {
+      prefix: ClientPrefix.V1
+    });
+    if (isValidAuthMetadata(authMetadata)) {
+      return authMetadata;
+    }
+    logger.error("Issuer configuration not valid");
+    throw new Error(OAuth2Error.OpSupport);
+  }
+  getDelayMsFromOpts(opts) {
+    if (opts.parent_delay_id !== undefined) {
+      throw new Error("Scheduling a delayed event with a parent_delay_id is no longer supported");
+    }
+    // Cast is known to be correct by process of elimination on the union
+    return opts.delay;
+  }
+}
+
+/**
+ * recalculates an accurate notifications count on event decryption.
+ * Servers do not have enough knowledge about encrypted events to calculate an
+ * accurate notification_count
+ */
+_defineProperty(MatrixClient, "RESTORE_BACKUP_ERROR_BAD_KEY", "RESTORE_BACKUP_ERROR_BAD_KEY");
+export function fixNotificationCountOnDecryption(cli, event) {
+  const ourUserId = cli.getUserId();
+  const eventId = event.getId();
+  const room = cli.getRoom(event.getRoomId());
+  if (!room || !ourUserId || !eventId) return;
+
+  // Due to threads, we can get relation events (eg. edits & reactions) that never get
+  // added to a timeline and so cannot be found in their own room (their edit / reaction
+  // still applies to the event it needs to, so it doesn't matter too much). However, if
+  // we try to process notification about this event, we'll get very confused because we
+  // won't be able to find the event in the room, so will assume it must be unread, even
+  // if it's actually read. We therefore skip anything that isn't in the room. This isn't
+  // *great*, so if we can fix the homeless events (eg. with MSC4023) then we should probably
+  // remove this workaround.
+  if (!room.findEventById(eventId)) {
+    logger.info(`Decrypted event ${event.getId()} is not in room ${room.roomId}: ignoring`);
+    return;
+  }
+  const isThreadEvent = !!event.threadRootId && !event.isThreadRoot;
+  let hasReadEvent;
+  if (isThreadEvent) {
+    const thread = room.getThread(event.threadRootId);
+    hasReadEvent = thread ? thread.hasUserReadEvent(ourUserId, eventId) :
+    // If the thread object does not exist in the room yet, we don't
+    // want to calculate notification for this event yet. We have not
+    // restored the read receipts yet and can't accurately calculate
+    // notifications at this stage.
+    //
+    // This issue can likely go away when MSC3874 is implemented
+    true;
+  } else {
+    hasReadEvent = room.hasUserReadEvent(ourUserId, eventId);
+  }
+  if (hasReadEvent) {
+    // If the event has been read, ignore it.
+    return;
+  }
+  const actions = cli.getPushActionsForEvent(event, true);
+
+  // Ensure the unread counts are kept up to date if the event is encrypted
+  // We also want to make sure that the notification count goes up if we already
+  // have encrypted events to avoid other code from resetting 'highlight' to zero.
+  const newHighlight = !!actions?.tweaks?.highlight;
+  if (newHighlight) {
+    // TODO: Handle mentions received while the client is offline
+    // See also https://github.com/vector-im/element-web/issues/9069
+    const newCount = room.getUnreadCountForEventContext(NotificationCountType.Highlight, event) + 1;
+    if (isThreadEvent) {
+      room.setThreadUnreadNotificationCount(event.threadRootId, NotificationCountType.Highlight, newCount);
+    } else {
+      room.setUnreadNotificationCount(NotificationCountType.Highlight, newCount);
+    }
+  }
+
+  // `notify` is used in practice for incrementing the total count
+  const newNotify = !!actions?.notify;
+
+  // The room total count is NEVER incremented by the server for encrypted rooms. We basically ignore
+  // the server here as it's always going to tell us to increment for encrypted events.
+  if (newNotify) {
+    // Total count is used to typically increment a room notification counter, but not loudly highlight it.
+    const newCount = room.getUnreadCountForEventContext(NotificationCountType.Total, event) + 1;
+    if (isThreadEvent) {
+      room.setThreadUnreadNotificationCount(event.threadRootId, NotificationCountType.Total, newCount);
+    } else {
+      room.setUnreadNotificationCount(NotificationCountType.Total, newCount);
+    }
+  }
+}
+
+/**
+ * Given an event, figure out the thread ID we should use for it in a receipt.
+ *
+ * This will either be "main", or event.threadRootId. For the thread root, or
+ * e.g. reactions to the thread root, this will be main. For events inside the
+ * thread, or e.g. reactions to them, this will be event.threadRootId.
+ *
+ * (Exported for test.)
+ */
+export function threadIdForReceipt(event) {
+  return inMainTimelineForReceipt(event) ? MAIN_ROOM_TIMELINE : event.threadRootId;
+}
+
+/**
+ * a) True for non-threaded messages, thread roots and non-thread relations to thread roots.
+ * b) False for messages with thread relations to the thread root.
+ * c) False for messages with any kind of relation to a message from case b.
+ *
+ * Note: true for redactions of messages that are in threads. Redacted messages
+ * are not really in threads (because their relations are gone), so if they look
+ * like they are in threads, that is a sign of a bug elsewhere. (At time of
+ * writing, this bug definitely exists - messages are not moved to another
+ * thread when they are redacted.)
+ *
+ * @returns true if this event is considered to be in the main timeline as far
+ *               as receipts are concerned.
+ */
+export function inMainTimelineForReceipt(event) {
+  if (!event.threadRootId) {
+    // Not in a thread: then it is in the main timeline
+    return true;
+  }
+  if (event.isThreadRoot) {
+    // Thread roots are in the main timeline. Note: the spec is ambiguous (or
+    // wrong) on this - see
+    // https://github.com/matrix-org/matrix-spec-proposals/pull/4037
+    return true;
+  }
+  if (!event.isRelation()) {
+    // If it's not related to anything, it can't be related via a chain of
+    // relations to a thread root.
+    //
+    // Note: this is a bug, because how does it have a threadRootId if it is
+    // neither a thread root, nor related to one?
+    logger.warn(`Event is not a relation or a thread root, but still has a threadRootId! id=${event.getId()}`);
+    return true;
+  }
+  if (event.isRelation(THREAD_RELATION_TYPE.name)) {
+    // It's a message in a thread - definitely not in the main timeline.
+    return false;
+  }
+  const isRelatedToRoot = event.relationEventId === event.threadRootId;
+
+  // If it's related to the thread root (and we already know it's not a thread
+  // relation) then it's in the main timeline. If it's related to something
+  // else, then it's in the thread (because it has a thread ID).
+  return isRelatedToRoot;
+}
+//# sourceMappingURL=client.js.map
