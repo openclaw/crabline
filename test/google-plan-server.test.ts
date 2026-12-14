@@ -87,6 +87,7 @@ function turn(
   access: string,
   stream = true,
   extraHeaders: Record<string, string> = {},
+  input: unknown = [{ type: "text", text: "ping" }],
 ) {
   return fetch(url, {
     method: "POST",
@@ -97,11 +98,98 @@ function turn(
     },
     body: JSON.stringify({
       model: "gemini-3.5-flash",
-      input: [{ type: "text", text: "ping" }],
+      input,
       stream,
     }),
   });
 }
+
+async function signIn(manifest: Manifest): Promise<string> {
+  const exchange = await prepareExchange(manifest);
+  const result = await token(
+    manifest,
+    exchange,
+    proof(manifest.tokenAudience, device(), { jti: hash(exchange.code) }),
+  );
+  expect(result.status).toBe(200);
+  return ((await result.json()) as { access_token: string }).access_token;
+}
+
+const text = { type: "text", text: "ping" };
+const userInput = { type: "user_input", content: [text] };
+const modelOutput = { type: "model_output", content: [{ type: "text", text: "pong" }] };
+const thought = { type: "thought", signature: "opaque-thought-signature" };
+const timestamp = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u;
+
+function expectInteractionTimestamps(interaction: Record<string, unknown>) {
+  expect(interaction.created).toMatch(timestamp);
+  expect(interaction.updated).toMatch(timestamp);
+  const created = Date.parse(String(interaction.created));
+  const updated = Date.parse(String(interaction.updated));
+  expect(Number.isFinite(created)).toBe(true);
+  expect(updated).toBeGreaterThanOrEqual(created);
+}
+
+function interactionFromEvent(frame: string | undefined): Record<string, unknown> {
+  const data = frame?.split("\n")[1]?.slice("data: ".length) ?? "";
+  return (JSON.parse(data) as { interaction: Record<string, unknown> }).interaction;
+}
+
+it.each([
+  { name: "a literal string", input: "ping" },
+  { name: "a singleton text object", input: text },
+  { name: "a list of text content", input: [text, { type: "text", text: "again" }] },
+  {
+    name: "a transcript with a signature-only thought",
+    input: [userInput, thought, modelOutput, userInput],
+  },
+  {
+    name: "a transcript with a signed thought and an empty summary",
+    input: [userInput, { ...thought, summary: [] }, modelOutput, userInput],
+  },
+  {
+    name: "a transcript with a text thought summary",
+    input: [userInput, { type: "thought", summary: [text] }, modelOutput, userInput],
+  },
+])("accepts $name", async ({ input }) => {
+  server = await startGooglePlanServer();
+  const { manifest } = server;
+  const access = await signIn(manifest);
+  const result = await turn(manifest.interactionsUrl, access, false, {}, input);
+  expect(result.status).toBe(200);
+  expect(await result.json()).toMatchObject({ status: "completed" });
+});
+
+it.each([
+  { name: "null", input: null },
+  { name: "a singleton text object without text", input: { type: "text" } },
+  { name: "a singleton transcript step", input: userInput },
+  { name: "an empty list", input: [] },
+  { name: "a primitive array item", input: [42] },
+  { name: "a non-string text value", input: [text, { type: "text", text: 42 }] },
+  { name: "unsupported content", input: [text, { type: "image", uri: "example.png" }] },
+  { name: "mixed content and steps", input: [text, userInput] },
+  { name: "mixed steps and content", input: [userInput, text] },
+  { name: "a step without content", input: [{ type: "user_input" }] },
+  { name: "a step with non-array content", input: [{ type: "model_output", content: text }] },
+  { name: "a step with empty content", input: [{ type: "user_input", content: [] }] },
+  { name: "a malformed nested content item", input: [{ type: "model_output", content: [null] }] },
+  { name: "an unsupported step", input: [userInput, { type: "function_call", name: "lookup" }] },
+  { name: "an empty thought", input: [userInput, { type: "thought" }] },
+  {
+    name: "an empty thought summary without a signature",
+    input: [{ type: "thought", summary: [] }],
+  },
+  { name: "a thought with a non-string signature", input: [{ ...thought, signature: 42 }] },
+  { name: "a thought with a malformed summary", input: [{ ...thought, summary: [42] }] },
+])("rejects $name", async ({ input }) => {
+  server = await startGooglePlanServer();
+  const { manifest } = server;
+  const access = await signIn(manifest);
+  const result = await turn(manifest.interactionsUrl, access, false, {}, input);
+  expect(result.status).toBe(400);
+  expect(await result.json()).toMatchObject({ error: { code: 400, status: "INVALID_ARGUMENT" } });
+});
 
 it("exchanges a PKCE code, negotiates refresh DPoP nonce, and streams a bearer-only turn", async () => {
   server = await startGooglePlanServer({
@@ -182,8 +270,21 @@ it("exchanges a PKCE code, negotiates refresh DPoP nonce, and streams a bearer-o
   ]);
   expect(events[2]).toContain('"text":"synthetic plan response"');
   expect(events[4]).toContain('"total_output_tokens":1');
+  const created = interactionFromEvent(events[0]);
+  const completed = interactionFromEvent(events[4]);
+  expect(created).toMatchObject({ status: "in_progress" });
+  expect(completed).toMatchObject({
+    id: created.id,
+    created: created.created,
+    status: "completed",
+  });
+  expectInteractionTimestamps(created);
+  expectInteractionTimestamps(completed);
   const nonStreaming = await turn(manifest.interactionsUrl, access, false);
-  expect(await nonStreaming.json()).toMatchObject({
+  expect(nonStreaming.status).toBe(200);
+  const interaction = (await nonStreaming.json()) as Record<string, unknown>;
+  expectInteractionTimestamps(interaction);
+  expect(interaction).toMatchObject({
     status: "completed",
     steps: [
       {

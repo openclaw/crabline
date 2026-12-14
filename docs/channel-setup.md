@@ -231,7 +231,7 @@ credentials unless the corresponding credential is supplied.
 WhatsApp is loopback-only because its HTTP and WebSocket endpoints carry bearer
 credentials over cleartext and the built-in server does not terminate TLS.
 
-Every public server starter initializes recorder ownership before reporting
+Public channel server starters initialize recorder ownership before reporting
 readiness, without creating recorder artifacts or invoking `onEvent`.
 Server `close()` stops new recorder admissions and drains admitted persistence
 before it succeeds. Event observers are not part of this drain, so an observer
@@ -271,6 +271,16 @@ or replaces them with POSIX mode `0600`, but the parent directory still needs
 to be private. Exclude ready files from version control and CI artifact
 collection, and delete them after use. On non-POSIX or shared filesystems,
 verify the effective ACLs before publishing one.
+
+### Google AI Ultra plan fixture (programmatic)
+
+Import `startGooglePlanServer` from `@openclaw/crabline` to exercise Google
+plan OAuth and Gemini Interactions on loopback with synthetic credentials.
+This standalone package API is not a Google Chat adapter or a `serve` channel,
+and it does not own a recorder or produce recorder events. Use the returned
+manifest URLs in your test transport and call `server.close()` in teardown.
+See the [Google AI Ultra plan mock](../README.md#google-ai-ultra-plan-mock)
+for transport setup and the supported text input shapes.
 
 ### Feishu (programmatic)
 

@@ -200,8 +200,56 @@ function tokenForm(request: IncomingMessage) {
     : undefined;
 }
 
+function isTextContent(value: unknown): boolean {
+  return isJsonObject(value) && value.type === "text" && typeof value.text === "string";
+}
+
+function isTextList(value: unknown): boolean {
+  return Array.isArray(value) && value.length > 0 && value.every(isTextContent);
+}
+
+function isTextStep(value: unknown): boolean {
+  if (!isJsonObject(value)) {
+    return false;
+  }
+  switch (value.type) {
+    case "user_input":
+    case "model_output":
+      return isTextList(value.content);
+    case "thought": {
+      const { signature, summary } = value;
+      const hasSignature = typeof signature === "string" && signature.length > 0;
+      const isSummary = Array.isArray(summary) && summary.every(isTextContent);
+      return (
+        (signature === undefined || hasSignature) &&
+        (summary === undefined || isSummary) &&
+        (hasSignature || (isSummary && summary.length > 0))
+      );
+    }
+    default:
+      return false;
+  }
+}
+
+function isTextInteractionInput(input: unknown): boolean {
+  return (
+    typeof input === "string" ||
+    isTextContent(input) ||
+    isTextList(input) ||
+    (Array.isArray(input) && input.length > 0 && input.every(isTextStep))
+  );
+}
+
 function textInteraction(model: string, text: string, stream: boolean): Response {
-  const created = { id: "v1_" + opaque(), object: "interaction", model, status: "in_progress" };
+  const timestamp = new Date().toISOString();
+  const created = {
+    id: "v1_" + opaque(),
+    object: "interaction",
+    model,
+    status: "in_progress",
+    created: timestamp,
+    updated: timestamp,
+  };
   const usage = { total_input_tokens: 1, total_output_tokens: 1, total_tokens: 2 };
   const completed = { ...created, status: "completed", usage };
   const delta = { type: "text", text };
@@ -409,13 +457,15 @@ export async function startGooglePlanServer(
     if (
       typeof body.model !== "string" ||
       !body.model.trim() ||
-      !(typeof body.input === "string" || Array.isArray(body.input)) ||
       (body.stream !== undefined && typeof body.stream !== "boolean")
     ) {
+      return apiError(400, "INVALID_ARGUMENT", "Expected a model and optional stream flag.");
+    }
+    if (!isTextInteractionInput(body.input)) {
       return apiError(
         400,
         "INVALID_ARGUMENT",
-        "Expected a model, input, and optional stream flag.",
+        "Expected text content or a text transcript in input.",
       );
     }
     return params.interactionStatus === "quota-exhausted"
