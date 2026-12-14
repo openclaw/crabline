@@ -19,6 +19,7 @@ exercise its normal provider protocol during deterministic QA.
 - per-provider local webhook endpoints for inbound events
 - local provider servers for Crabline channel-driver tests for Discord,
   Mattermost, Matrix, Signal, Slack, Telegram, WhatsApp, and Zalo
+- a standalone, credential-free Google AI Ultra plan OAuth and Gemini Interactions mock for local model QA
 - JSONL recorder files for deterministic wait/watch behavior
 - nonce-based `send`, `roundtrip`, `agent`, `probe`, `run`, `watch`, and
   `doctor` commands
@@ -63,6 +64,50 @@ version. In a source checkout, use `pnpm dev --version`.
 Node.js consumers can bundle the package with its dependencies, including under
 pnpm's isolated linker. WhatsApp's crypto dependency uses static imports so it
 remains available when the bundle runs outside the original installation.
+
+### Google AI Ultra plan mock
+
+The model mock is a standalone package API, not a Google Chat adapter, a
+`serve` channel, or live coverage. From a Crabline checkout:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm build
+node --input-type=module <<'JS'
+import { startGooglePlanServer } from "./dist/src/index.js";
+const server = await startGooglePlanServer({ tokenAudience: "google" });
+console.log(JSON.stringify(server.manifest));
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.once(signal, () => { void server.close(); });
+}
+JS
+```
+
+For a local tarball, use `pnpm pack` in this checkout and install the resulting
+archive in the test project. Import `startGooglePlanServer` from
+`@openclaw/crabline` there and call `server.close()` in teardown.
+
+Point the test client at the manifest's `authorizeUrl`, `tokenUrl`, and
+`interactionsUrl`. The server binds only to `127.0.0.1` and never contacts
+Google. Use only synthetic test credentials. The authorization endpoint
+immediately redirects to the client's HTTP loopback callback with a one-use
+PKCE code and the original OAuth state. The ID token contains a synthetic
+identity and is not signed by Google; the mock does not serve discovery or
+JWKS. This is not a substitute for testing real Google consent or entitlements.
+
+Token requests use signed P-256 DPoP proofs. For direct clients, omit
+`tokenAudience` so proof `htu` is the returned local `tokenUrl`. For
+clients that sign the canonical Google token URI, select `tokenAudience: "google"`
+and have the **test transport** remap the exact production requests to these
+loopback URLs. This option changes only the expected proof audience; it does
+not enable outbound traffic. A refresh without the current nonce returns OAuth error
+`use_dpop_nonce` with a `DPoP-Nonce` header; retry with the same key, the
+received nonce, and a fresh `jti`. Successful refreshes issue a new Bearer
+access token and nonce without rotating the refresh token. Model turns use
+Bearer authentication (not DPoP) at
+`POST /v1beta/interactions:createPerUserQuota`; other Gemini routes are not
+served. Set `responseText` for a deterministic text response or
+`interactionStatus: "quota-exhausted"` for a Google-shaped monthly-quota HTTP 429.
 
 ## Quality Gate
 

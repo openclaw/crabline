@@ -66,6 +66,7 @@ const PUBLIC_RUNTIME_EXPORTS = [
   "startCrablineServer",
   "startDiscordServer",
   "startFeishuServer",
+  "startGooglePlanServer",
   "startMatrixServer",
   "startMattermostServer",
   "startOpenClawCrablineAdapter",
