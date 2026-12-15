@@ -2,7 +2,14 @@
 
 ## Unreleased
 
-- Patch the protobuf generator's glob dependency and refresh WebSocket, Node 22 declarations, Matrix test coverage, lint/build tooling, and CodeQL within the seven-day cooldown. Thanks @dependabot!
+## 0.2.4 - 2026-12-14
+
+**Highlights:** Test Google AI Ultra plan OAuth and Gemini turns locally, and decode Feishu frames when Node disallows runtime code generation.
+
+- Add a local Google AI Ultra plan OAuth and Gemini mock for deterministic tests. Thanks @RomneyDa! #391
+- Accept native Gemini Interactions text content and transcript inputs, reject malformed arrays, and include timestamps in Interaction responses. Thanks @RomneyDa! #392
+- Decode Feishu frames when Node blocks runtime code generation. Thanks @daniel-lxs! #388
+- Patch the protobuf generator's glob dependency and refresh WebSocket, Node 22 declarations, Matrix test coverage, lint/build tooling, and CodeQL within the seven-day cooldown. Thanks @dependabot! #389
 
 ## 0.2.3 - 2026-12-05
 
