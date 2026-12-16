@@ -27,8 +27,8 @@ importers:
         specifier: ^0.0.4
         version: 0.0.4
       libsignal:
-        specifier: 6.0.0
-        version: 6.0.0
+        specifier: 6.0.1
+        version: 6.0.1
       picocolors:
         specifier: ^1.1.1
         version: 1.1.1
@@ -1532,8 +1532,8 @@ packages:
   klaw@3.0.0:
     resolution: {integrity: sha512-0Fo5oir+O9jnXu5EefYbVK+mHMBeEVEy2cmctR1O1NECcCkPRreJKrS6Qt/j3KC2C148Dfo9i3pCmCMsdqGr0g==}
 
-  libsignal@6.0.0:
-    resolution: {integrity: sha512-d/5V3YFtDljbFMufz4ncyUYGYhJl+vzAe+c2EFFBQ6bz1h8Q3IOMEGXYMzlibU60I+e8GagMMpji18iez3P1hA==}
+  libsignal@6.0.1:
+    resolution: {integrity: sha512-xnxA3ao6z8KPZXtlvWigCWMxq5HCU+TcR8yJqmpDfn3IjU0kgd/6PNhOf465DbyNaeNvxcoeytFlFpSjiwYW7w==}
 
   lightningcss-android-arm64@1.33.0:
     resolution: {integrity: sha512-gEpRTalKdosp4Bb8qWtc2iOgE5SeIHlpS1up9bFq2wAyYhl1UdTObYiHe98zEM9SQvSoqQZ1IQD0JNpg3Ml5pg==}
@@ -2864,7 +2864,7 @@ snapshots:
       '@cacheable/node-cache': 1.7.6
       '@hapi/boom': 9.1.4
       async-mutex: 0.5.0
-      libsignal: 6.0.0
+      libsignal: 6.0.1
       lru-cache: 11.5.3
       music-metadata: 11.16.1(supports-color@10.2.2)
       p-queue: 9.3.5
@@ -3145,7 +3145,7 @@ snapshots:
     dependencies:
       graceful-fs: 4.2.11
 
-  libsignal@6.0.0:
+  libsignal@6.0.1:
     dependencies:
       curve25519-js: 0.0.4
       protobufjs: 7.6.6
