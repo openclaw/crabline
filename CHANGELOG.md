@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update the WhatsApp test server to libsignal 6.0.1 so its session diagnostics omit key material.
+
 ## 0.2.4 - 2026-12-14
 
 **Highlights:** Test Google AI Ultra plan OAuth and Gemini turns locally, and decode Feishu frames when Node disallows runtime code generation.
