@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update the Vite test toolchain to 8.3.7 to address GHSA-p4f5-76q4-ffq7.
+
 - Update the WhatsApp test server to libsignal 6.0.1 so its session diagnostics omit key material.
 
 ## 0.2.4 - 2026-12-14
