@@ -161,6 +161,37 @@ describe("loopback chat adapter", () => {
     expect(previous.nextCursor).toBeUndefined();
   });
 
+  it("pages across a deleted cursor and keeps sent time inclusive after edits", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-07-14T07:00:00.000Z"));
+    const chat = new LoopbackChatAdapter("crabline");
+    const thread = chat.encodeThreadId({ id: "history" });
+    const first = chat.ingestUserMessage(thread, "first");
+    const second = chat.ingestUserMessage(thread, "second");
+    const third = chat.ingestUserMessage(thread, "third");
+    const fourth = chat.ingestUserMessage(thread, "fourth");
+    chat.ingestUserMessage(thread, "fifth");
+
+    const latest = await chat.fetchMessages(thread, { limit: 2 });
+    expect(latest.nextCursor).toBe("4");
+    await chat.deleteMessage(thread, second.id);
+    await chat.deleteMessage(thread, fourth.id);
+    await chat.editMessage(thread, first.id, "edited first");
+    chat.ingestUserMessage(thread, "sixth");
+
+    const page = await chat.fetchMessages(thread, { cursor: latest.nextCursor!, limit: 1 });
+    expect(page.messages.map((message) => message.text)).toEqual(["third"]);
+    expect(page.nextCursor).toBe("3");
+    const oldest = await chat.fetchMessages(thread, { cursor: page.nextCursor! });
+    expect(oldest.messages.map((message) => message.text)).toEqual(["edited first"]);
+    expect(oldest.nextCursor).toBeUndefined();
+
+    const recent = chat.listSince(thread, third.raw.timestamp);
+    expect(recent.map((message) => message.text)).toEqual(["third", "fifth", "sixth"]);
+    expect(chat.listSince(thread, second.raw.timestamp)).toEqual(recent);
+    expect(chat.listSince(thread, "2027-01-01T00:00:00.000Z")).toEqual([]);
+  });
+
   it.each([0, -1, 1.5, Number.POSITIVE_INFINITY])("rejects invalid message limits: %s", (limit) => {
     adapter = new LoopbackChatAdapter("crabline");
     expect(() => adapter!.fetchMessages("thread-1", { limit })).toThrow(/positive safe integer/u);
