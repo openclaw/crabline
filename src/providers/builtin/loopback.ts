@@ -28,6 +28,25 @@ function createMessageId(): string {
   return `loopback-mock-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+// Appends advance both sequence and sent time. Edits preserve both keys,
+// and deletions can leave gaps without changing their order.
+function lowerBound(
+  messages: readonly StoredLoopbackMessage[],
+  before: (entry: StoredLoopbackMessage) => boolean,
+): number {
+  let low = 0;
+  let high = messages.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (before(messages[mid]!)) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  return low;
+}
+
 function cloneRawMessage(raw: LoopbackRawMessage): LoopbackRawMessage {
   return { ...raw };
 }
@@ -43,6 +62,18 @@ function cloneMessage(message: LoopbackMessage): LoopbackMessage {
     },
     raw: cloneRawMessage(message.raw),
   };
+}
+
+function cloneMessages(
+  messages: readonly StoredLoopbackMessage[],
+  start: number,
+  end = messages.length,
+): LoopbackMessage[] {
+  const result = new Array<LoopbackMessage>(end - start);
+  for (let i = start; i < end; i++) {
+    result[i - start] = cloneMessage(messages[i]!.message);
+  }
+  return result;
 }
 
 function toPostableText(message: PostableMessage): string {
@@ -198,7 +229,7 @@ export class LoopbackChatAdapter {
     threadId: string,
     options?: { cursor?: string; limit?: number },
   ): Promise<{ messages: LoopbackMessage[]; nextCursor?: string }> {
-    const storedMessages = [...(this.#messages.get(threadId) ?? [])];
+    const storedMessages = this.#messages.get(threadId) ?? [];
     if (
       options?.limit !== undefined &&
       (!Number.isSafeInteger(options.limit) || options.limit <= 0)
@@ -208,32 +239,29 @@ export class LoopbackChatAdapter {
       });
     }
     const limit = options?.limit ?? storedMessages.length;
-    let cursor: number | undefined;
+    let end = storedMessages.length;
     if (options?.cursor !== undefined) {
       if (!/^[1-9]\d*$/u.test(options.cursor)) {
         throw new CrablineError("Loopback message cursor must be a positive safe integer.", {
           kind: "config",
         });
       }
-      cursor = Number(options.cursor);
+      const cursor = Number(options.cursor);
       if (!Number.isSafeInteger(cursor) || cursor > (this.#nextSequence.get(threadId) ?? 0)) {
         throw new CrablineError(
           "Loopback message cursor must be a positive safe integer within message history.",
           { kind: "config" },
         );
       }
+      end = lowerBound(storedMessages, (entry) => entry.sequence < cursor);
     }
 
-    const eligibleMessages =
-      cursor === undefined
-        ? storedMessages
-        : storedMessages.filter((entry) => entry.sequence < cursor);
-    const page = eligibleMessages.slice(-limit);
+    const start = Math.max(0, end - limit);
     const result: { messages: LoopbackMessage[]; nextCursor?: string } = {
-      messages: page.map((entry) => cloneMessage(entry.message)),
+      messages: cloneMessages(storedMessages, start, end),
     };
-    if (eligibleMessages.length > page.length && page[0]) {
-      result.nextCursor = String(page[0].sequence);
+    if (start > 0) {
+      result.nextCursor = String(storedMessages[start]!.sequence);
     }
     return Promise.resolve(result);
   }
@@ -319,16 +347,15 @@ export class LoopbackChatAdapter {
   }
 
   listSince(threadId: string, since: string): LoopbackMessage[] {
-    const sinceTime = new Date(since).getTime();
-    if (!Number.isFinite(sinceTime)) {
+    const time = new Date(since).getTime();
+    if (!Number.isFinite(time)) {
       throw new CrablineError("Loopback since timestamp must be a valid date.", {
         kind: "config",
       });
     }
-    return (this.#messages.get(threadId) ?? [])
-      .map((entry) => entry.message)
-      .filter((message) => message.metadata.dateSent.getTime() >= sinceTime)
-      .map(cloneMessage);
+    const messages = this.#messages.get(threadId) ?? [];
+    const start = lowerBound(messages, (entry) => entry.message.metadata.dateSent.getTime() < time);
+    return cloneMessages(messages, start);
   }
 
   #append(threadId: string, message: LoopbackMessage): void {
