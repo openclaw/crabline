@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Speed up queuing Signal events when clients are offline or catching up.
+
 - Avoid re-sorting the local Telegram server’s pending updates after every incoming message.
 
 - Speed up paging and recent-message queries in long loopback chat histories.
