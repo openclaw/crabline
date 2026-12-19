@@ -1701,7 +1701,7 @@ describe("signal local provider server", () => {
     }
   });
 
-  it("counts reconnectable client buffers against the pending event limit", async () => {
+  it.each([1, 2])("counts events once across %i stalled SSE clients", async (clientCount) => {
     const server = await startSignalServer({
       adminToken: "admin",
       maxPendingInboundEvents: 2,
@@ -1717,27 +1717,25 @@ describe("signal local provider server", () => {
         method: "POST",
       });
     const originalWrite = ServerResponse.prototype.write;
-    let backpressuredResponse: ServerResponse | undefined;
+    const stalled = new Set<ServerResponse>();
     const write = vi.spyOn(ServerResponse.prototype, "write").mockImplementation(function (
       this: ServerResponse,
       ...args: Parameters<typeof originalWrite>
     ) {
       const accepted = Reflect.apply(originalWrite, this, args) as boolean;
-      if (
-        backpressuredResponse === undefined &&
-        typeof args[0] === "string" &&
-        args[0].includes("first event")
-      ) {
-        backpressuredResponse = this;
+      if (typeof args[0] === "string" && args[0].includes("first event")) {
+        stalled.add(this);
         return false;
       }
       return accepted;
     });
     const controller = new AbortController();
     try {
-      await fetch(server.manifest.endpoints.eventsUrl, { signal: controller.signal });
+      for (let i = 0; i < clientCount; i += 1) {
+        await fetch(server.manifest.endpoints.eventsUrl, { signal: controller.signal });
+      }
       expect((await sendInbound("first event")).status).toBe(200);
-      await vi.waitFor(() => expect(backpressuredResponse).toBeDefined());
+      await vi.waitFor(() => expect(stalled.size).toBe(clientCount));
       expect((await sendInbound("buffered event")).status).toBe(200);
       expect((await sendInbound("over capacity")).status).toBe(503);
     } finally {
