@@ -1,5 +1,14 @@
 # AGENTS.md
 
+Omit explanatory source comments by default. Use clear names and code to
+express intent. Test important invariants such as provider event ordering and
+cleanup after a failed run.
+
+When removing comments, preserve documentation, licenses, legal notices,
+shebangs and machine-readable directives, including compiler, build, lint,
+type and coverage annotations. Remove blank lines and trailing spaces left by
+the deleted comments.
+
 ## Provider Server Fidelity
 
 - Provider servers under `src/servers/` must emulate the real provider's public
