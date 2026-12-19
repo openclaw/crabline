@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Speed up queuing Signal events when clients are offline or catching up.
+
+- Avoid re-sorting the local Telegram server’s pending updates after every incoming message.
+
+- Speed up paging and recent-message queries in long loopback chat histories.
+
 - Update the Vite test toolchain to 8.3.7 to address GHSA-p4f5-76q4-ffq7.
 
 - Update the WhatsApp test server to libsignal 6.0.1 so its session diagnostics omit key material.

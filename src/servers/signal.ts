@@ -212,11 +212,10 @@ function queueSignalClientEvent(
 ): SignalSseWriteResult {
   const buffer = state.clientBuffers.get(client);
   const eventBytes = Buffer.byteLength(event.data);
-  const alreadyBuffered = isSignalEventBuffered(state, event);
   const pendingEventBytes = state.pendingEvents.includes(event) ? 0 : eventBytes;
   if (
     !buffer ||
-    (!alreadyBuffered && signalBufferedEventCount(state) >= state.maxPendingInboundEvents) ||
+    wouldExceedSignalEventLimit(state, event) ||
     state.pendingEventBytes + buffer.bytes + pendingEventBytes > MAX_SIGNAL_SSE_BUFFER_BYTES
   ) {
     evictSignalClient(state, client);
@@ -283,7 +282,17 @@ function isSignalEventBuffered(state: SignalServerState, event: SignalSseChunk):
   );
 }
 
-function signalBufferedEventCount(state: SignalServerState): number {
+function wouldExceedSignalEventLimit(state: SignalServerState, incoming: SignalSseChunk): boolean {
+  // Each sequence can appear in several queues. Count distinct sequences only
+  // when the total number of entries could reach the limit.
+  let entries = state.pendingEvents.length;
+  for (const buffer of state.clientBuffers.values()) {
+    entries += buffer.inFlight.length + buffer.events.length;
+  }
+  if (entries < state.maxPendingInboundEvents || isSignalEventBuffered(state, incoming)) {
+    return false;
+  }
+
   const sequences = new Set<number>();
   for (const event of state.pendingEvents) {
     if (event.sequence !== undefined) {
@@ -297,7 +306,7 @@ function signalBufferedEventCount(state: SignalServerState): number {
       }
     }
   }
-  return sequences.size;
+  return sequences.size >= state.maxPendingInboundEvents;
 }
 
 function queueSignalEvent(state: SignalServerState, event: SignalSseChunk): boolean {
@@ -306,8 +315,7 @@ function queueSignalEvent(state: SignalServerState, event: SignalSseChunk): bool
     eventBytes > MAX_SIGNAL_SSE_BUFFER_BYTES ||
     state.pendingEventBytes + maxSignalClientBufferBytes(state) + eventBytes >
       MAX_SIGNAL_SSE_BUFFER_BYTES ||
-    (!isSignalEventBuffered(state, event) &&
-      signalBufferedEventCount(state) >= state.maxPendingInboundEvents)
+    wouldExceedSignalEventLimit(state, event)
   ) {
     return false;
   }

@@ -1937,8 +1937,8 @@ async function handleTelegramAdminInbound(params: {
     }
     registerTelegramChat(params.state, update.message.chat);
     rememberTelegramMessage(params.state, update.message);
+    // Serialized admission rejects older IDs before recording, so gaps preserve queue order.
     params.state.updates.push(update);
-    params.state.updates.sort((left, right) => left.update_id - right.update_id);
     if (params.state.webhook) {
       scheduleTelegramWebhookDelivery(params.state, 0);
       return jsonResponse({ ok: true, update });

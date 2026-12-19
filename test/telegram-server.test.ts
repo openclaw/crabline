@@ -2213,6 +2213,15 @@ describe("telegram local provider server", () => {
     await expect(afterChannelPost.json()).resolves.toMatchObject({
       update: { message: { message_id: 31 }, update_id: 31 },
     });
+
+    const pending = await getUpdates(server, {});
+    await expect(pending.json()).resolves.toMatchObject({
+      result: [{ update_id: 20 }, { update_id: 21 }, { update_id: 23 }, { update_id: 31 }],
+    });
+    const afterGap = await getUpdates(server, { offset: 22 });
+    await expect(afterGap.json()).resolves.toMatchObject({
+      result: [{ update_id: 23 }, { update_id: 31 }],
+    });
   });
 
   it("rejects message ID zero on admin ingress without advancing generated IDs", async () => {
