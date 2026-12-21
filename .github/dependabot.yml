@@ -18,6 +18,9 @@ updates:
       # Keep declarations aligned with the supported Node 22 runtime.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # v7 replaces the WhatsApp server's SessionCipher and SignalStorage APIs.
+      - dependency-name: "libsignal"
+        versions: ["7.x"]
     groups:
       production-minor-and-patch:
         dependency-type: production

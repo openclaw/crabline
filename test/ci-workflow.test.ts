@@ -55,7 +55,7 @@ describe("CI workflow hardening", () => {
       uses: expect.stringMatching(/^actions\/setup-go@[0-9a-f]{40}$/u),
       with: {
         "cache-dependency-path": "tools/go.sum",
-        "go-version": "1.27.4",
+        "go-version": "1.27.5",
         "go-version-file": "tools/go.mod",
       },
     });
@@ -78,7 +78,7 @@ describe("CI workflow hardening", () => {
       .flatMap((job) => job.steps ?? [])
       .find((step) => step.uses?.startsWith("pnpm/action-setup@"));
 
-    expect(setupStep?.with?.version).toBe("11.28.5");
+    expect(setupStep?.with?.version).toBe("11.29.1");
   });
 
   it("keeps the dependency graph readable by single-document scanners", async () => {
