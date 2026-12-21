@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update the development linter to Oxlint 1.98.0. Thanks @dependabot.
+
 ## 0.2.5 - 2026-12-21
 
 **Highlights:** WhatsApp session diagnostics now omit key material. Signal and Telegram queues and loopback history queries are faster, and the test toolchain includes a Vite security fix.
