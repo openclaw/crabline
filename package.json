@@ -54,15 +54,15 @@
     "generate:feishu": "node tools/generate-feishu-wire.mjs && oxfmt --write src/servers/feishu-wire.generated.js"
   },
   "dependencies": {
-    "@types/node": "^22.20.7",
+    "@types/node": "^22.20.8",
     "commander": "^15.1.0",
     "curve25519-js": "^0.0.4",
     "libsignal": "6.0.1",
     "picocolors": "^1.1.1",
     "proper-lockfile": "4.1.2",
     "protobufjs": "8.8.1",
-    "re2js": "2.10.0",
-    "ws": "^8.23.1",
+    "re2js": "2.11.0",
+    "ws": "^8.23.2",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
@@ -70,16 +70,16 @@
     "@larksuiteoapi/node-sdk": "1.77.0",
     "@types/proper-lockfile": "4.1.4",
     "@types/ws": "^8.18.2",
-    "@typescript/native": "npm:typescript@^7.0.2",
+    "@typescript/native": "npm:typescript@^7.1.2",
     "@vitest/coverage-v8": "^5.1.0",
-    "baileys": "7.0.0-rc14",
+    "baileys": "7.0.1",
     "matrix-js-sdk": "45.2.0",
     "oxfmt": "^0.82.0",
     "oxlint": "^1.97.0",
     "oxlint-tsgolint": "^7.0.2007",
     "protobufjs-cli": "2.7.1",
     "rolldown": "1.5.0",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
     "vitest": "^5.1.0"
   },
@@ -93,5 +93,5 @@
   "engines": {
     "node": ">=22"
   },
-  "packageManager": "pnpm@11.28.5"
+  "packageManager": "pnpm@11.29.1"
 }

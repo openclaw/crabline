@@ -390,16 +390,16 @@ echo "${commit}"
       verifySteps.find((step) => step.uses?.startsWith("actions/setup-node@"))?.with?.[
         "node-version"
       ],
-    ).toBe("22.23.4");
+    ).toBe("22.24.0");
     expect(
       verifySteps.find((step) => step.uses?.startsWith("pnpm/action-setup@"))?.with?.version,
-    ).toBe("11.28.5");
-    expect(commands).toContain("npm install -g npm@12.0.2");
+    ).toBe("11.29.1");
+    expect(commands).toContain("npm install -g npm@12.2.3");
     for (const jobName of ["verify", "publish"]) {
       const jobCommands = jobSteps(workflow, jobName)
         .map((step) => step.run)
         .filter((run): run is string => Boolean(run));
-      expect(jobCommands).toContain("npm install -g npm@12.0.2");
+      expect(jobCommands).toContain("npm install -g npm@12.2.3");
     }
     expect(commands.some((command) => command.includes("npm@latest"))).toBe(false);
     const verifyCommands = verifySteps
@@ -644,7 +644,7 @@ echo "${commit}"
     expect(verifyCommands).toContain("pnpm verify");
     expect(
       publishCommands
-        .filter((command) => command !== "npm install -g npm@12.0.2")
+        .filter((command) => command !== "npm install -g npm@12.2.3")
         .some((command) => /\b(?:pnpm|build|test|pack)\b/u.test(command)),
     ).toBe(false);
   });
