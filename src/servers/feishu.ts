@@ -1,3 +1,4 @@
+import { requirePositiveLimit } from "./limits.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
@@ -74,14 +75,6 @@ type Delivery = { eventId: string; messageId: string; frames: FeishuFrame[] };
 type PendingAck = { delivery: Delivery; completing: FeishuFrame; timer?: NodeJS.Timeout };
 
 const messageRoute = /^\/open-apis\/im\/v1\/messages\/([^/]+)(\/reply)?$/u;
-
-function positive(value: number | undefined, fallback: number, name: string): number {
-  const resolved = value ?? fallback;
-  if (!Number.isSafeInteger(resolved) || resolved < 1) {
-    throw new Error(`${name} must be a positive safe integer.`);
-  }
-  return resolved;
-}
 
 function identifier(value: unknown): value is string {
   if (typeof value !== "string" || value.length === 0 || Buffer.byteLength(value) > 256) {
@@ -165,14 +158,20 @@ export async function startFeishuServer(
   if (!/^cli_[0-9a-fA-F]{16}$/.test(appId)) {
     throw new Error("appId must be cli_ followed by 16 hexadecimal characters.");
   }
-  const maxMessages = positive(params.maxMessages, 1_000, "maxMessages");
-  const maxStateBytes = positive(params.maxStateBytes, 16 * 1024 * 1024, "maxStateBytes");
-  const maxPendingEvents = positive(params.maxPendingEvents, 100, "maxPendingEvents");
-  const maxEventBytes = positive(params.maxEventBytes, 256 * 1024, "maxEventBytes");
-  const maxFragments = positive(params.maxFragments, 64, "maxFragments");
-  const maxSockets = positive(params.maxSockets, 8, "maxSockets");
-  const maxOutstandingAcks = positive(params.maxOutstandingAcks, 100, "maxOutstandingAcks");
-  const ackTimeoutMs = positive(params.ackTimeoutMs, 30_000, "ackTimeoutMs");
+  const maxMessages = requirePositiveLimit(params.maxMessages ?? 1_000, "maxMessages");
+  const maxStateBytes = requirePositiveLimit(
+    params.maxStateBytes ?? 16 * 1024 * 1024,
+    "maxStateBytes",
+  );
+  const maxPendingEvents = requirePositiveLimit(params.maxPendingEvents ?? 100, "maxPendingEvents");
+  const maxEventBytes = requirePositiveLimit(params.maxEventBytes ?? 256 * 1024, "maxEventBytes");
+  const maxFragments = requirePositiveLimit(params.maxFragments ?? 64, "maxFragments");
+  const maxSockets = requirePositiveLimit(params.maxSockets ?? 8, "maxSockets");
+  const maxOutstandingAcks = requirePositiveLimit(
+    params.maxOutstandingAcks ?? 100,
+    "maxOutstandingAcks",
+  );
+  const ackTimeoutMs = requirePositiveLimit(params.ackTimeoutMs ?? 30_000, "ackTimeoutMs");
   if (ackTimeoutMs > 2_147_483_647) {
     throw new Error("ackTimeoutMs exceeds the timer limit.");
   }

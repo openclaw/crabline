@@ -1628,9 +1628,11 @@ export async function withServerRecorderSnapshot<T>(params: {
   }
 }
 
+export type RecorderEvent = ServerRequestEvent & { accepted?: boolean | undefined };
+
 export type ServerRecorder = {
-  record(event: ServerRequestEvent): Promise<void>;
-  recordCommitted(event: ServerRequestEvent): Promise<void>;
+  record(event: RecorderEvent): Promise<void>;
+  recordCommitted(event: RecorderEvent): Promise<void>;
   close(): Promise<void>;
 };
 

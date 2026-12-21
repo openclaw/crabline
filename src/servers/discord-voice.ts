@@ -7,7 +7,7 @@ import type { ServerRecorder } from "./recorder.js";
 import { closeWebSocketServer } from "./websocket.js";
 
 // Public test-only material. Valid through 2036; SANs cover localhost and loopback.
-export const DISCORD_VOICE_CA_CERTIFICATE = `-----BEGIN CERTIFICATE-----
+const DISCORD_VOICE_CA_CERTIFICATE = `-----BEGIN CERTIFICATE-----
 MIICyTCCAbGgAwIBAgIJALY9WPr2jw28MA0GCSqGSIb3DQEBCwUAMBQxEjAQBgNV
 BAMMCWxvY2FsaG9zdDAeFw0yNjA5MTQwMzEwNDFaFw0zNjA5MTEwMzEwNDFaMBQx
 EjAQBgNVBAMMCWxvY2FsaG9zdDCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoC

@@ -1,3 +1,4 @@
+import { resolvePositiveLimit } from "./limits.js";
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
@@ -22,9 +23,13 @@ import {
   readTrimmedString,
   RequestBodyTooLargeError,
   startHttpJsonServer,
-  type ServerRequestEvent,
 } from "./http.js";
-import { createServerRecorder, type ServerRecorder, type ServerEventObserver } from "./recorder.js";
+import {
+  createServerRecorder,
+  type RecorderEvent,
+  type ServerRecorder,
+  type ServerEventObserver,
+} from "./recorder.js";
 
 type MatrixEvent = {
   content: Record<string, unknown>;
@@ -82,10 +87,6 @@ type MatrixServerState = {
   serverName: string;
   syncWaiters: Set<() => void>;
   transactions: Map<string, MatrixTransactionResponse>;
-};
-
-type MatrixRecorderEvent = ServerRequestEvent & {
-  accepted?: boolean | undefined;
 };
 
 const MAX_MATRIX_FILTER_BYTES = 1024 * 1024;
@@ -152,14 +153,6 @@ function matrixRoomId(value: string, serverName: string): string {
   return `!${createHash("sha256").update(value).digest("hex").slice(0, 16)}:${serverName}`;
 }
 
-async function appendEvent(
-  state: MatrixServerState,
-  event: MatrixRecorderEvent,
-  committed = false,
-): Promise<void> {
-  await (committed ? state.recorder.recordCommitted(event) : state.recorder.record(event));
-}
-
 function authorized(request: IncomingMessage, token: string): boolean {
   const match = /^Bearer\s+(\S+)$/iu.exec(request.headers.authorization ?? "");
   const providedToken = match?.[1];
@@ -179,16 +172,6 @@ function matrixResourceLimitError(error: string): Response {
     },
     503,
   );
-}
-
-function resolvePositiveLimit(value: number | undefined, name: string, fallback: number): number {
-  if (value === undefined) {
-    return fallback;
-  }
-  if (!Number.isSafeInteger(value) || value < 1) {
-    throw new Error(`${name} must be a positive safe integer.`);
-  }
-  return value;
 }
 
 function decodeMatrixPathSegment(value: string): string {
@@ -838,7 +821,7 @@ async function handleMatrixApi(params: {
   body: Record<string, unknown>;
   method: string;
   path: string;
-  recorderEvent: MatrixRecorderEvent;
+  recorderEvent: RecorderEvent;
   state: MatrixServerState;
   url: URL;
 }): Promise<Response> {
@@ -1157,7 +1140,7 @@ export async function startMatrixServer(
         if (!isJsonObject(body)) {
           return jsonResponse({ error: "Request body must be a JSON object", ok: false }, 400);
         }
-        await appendEvent(state, {
+        await state.recorder.record({
           at: new Date().toISOString(),
           ...(Object.keys(body).length > 0 ? { body } : {}),
           method,
@@ -1168,7 +1151,7 @@ export async function startMatrixServer(
         return await handleAdminInbound({ body, state });
       }
       if (url.pathname === "/_matrix/client/versions" && method === "GET") {
-        await appendEvent(state, {
+        await state.recorder.record({
           accepted: true,
           at: new Date().toISOString(),
           method,
@@ -1191,7 +1174,7 @@ export async function startMatrixServer(
       if (!isJsonObject(parsedBody)) {
         return matrixError("M_BAD_JSON", "Request body must be a JSON object", 400);
       }
-      const event: MatrixRecorderEvent = {
+      const event: RecorderEvent = {
         at: new Date().toISOString(),
         ...(Object.keys(parsedBody).length > 0 ? { body: parsedBody } : {}),
         method,
@@ -1208,7 +1191,9 @@ export async function startMatrixServer(
         url,
       });
       event.accepted ??= response.ok;
-      await appendEvent(state, event, response.ok && ["DELETE", "POST", "PUT"].includes(method));
+      await (response.ok && ["DELETE", "POST", "PUT"].includes(method)
+        ? state.recorder.recordCommitted(event)
+        : state.recorder.record(event));
       return response;
     },
   });

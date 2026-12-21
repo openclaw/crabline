@@ -16,7 +16,6 @@ import {
   readTrimmedString,
   RequestBodyTooLargeError,
   startHttpJsonServer,
-  type ServerRequestEvent,
 } from "./http.js";
 import {
   SLACK_CHANNEL_ID_RULE,
@@ -24,7 +23,12 @@ import {
   SLACK_TS_RULE,
   SLACK_USER_ID_RULE,
 } from "../providers/slack-ids.js";
-import { createServerRecorder, type ServerRecorder, type ServerEventObserver } from "./recorder.js";
+import {
+  createServerRecorder,
+  type RecorderEvent,
+  type ServerRecorder,
+  type ServerEventObserver,
+} from "./recorder.js";
 import {
   postWebhookRequestWithResponse,
   validateWebhookTarget,
@@ -81,10 +85,6 @@ type SlackServerState = {
   userMpimChannels: Map<string, { id: string; users: string[] }>;
   messagesByChannel: Map<string, SlackMessage[]>;
 };
-type SlackRecorderEvent = ServerRequestEvent & {
-  accepted?: boolean | undefined;
-};
-
 type SlackRetryReason =
   | "connection_failed"
   | "http_error"
@@ -562,20 +562,9 @@ function slackConversationType(conversation: Record<string, unknown>): string {
   return conversation.is_group === true ? "private_channel" : "public_channel";
 }
 
-async function appendEvent(state: SlackServerState, event: ServerRequestEvent, committed = false) {
-  await (committed ? state.recorder.recordCommitted(event) : state.recorder.record(event));
-}
-
+function redactSlackAuthFields(value: Record<string, string>): Record<string, string>;
+function redactSlackAuthFields(value: Record<string, unknown>): Record<string, unknown>;
 function redactSlackAuthFields(value: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(value).map(([key, entry]) => [
-      key,
-      key.toLowerCase() === "token" ? "[redacted]" : entry,
-    ]),
-  );
-}
-
-function redactSlackAuthQuery(value: Record<string, string>): Record<string, string> {
   return Object.fromEntries(
     Object.entries(value).map(([key, entry]) => [
       key,
@@ -1245,7 +1234,7 @@ async function handleRequest(params: { request: IncomingMessage; state: SlackSer
     if (!isJsonObject(body)) {
       return slackError("invalid_json", 400);
     }
-    await appendEvent(params.state, {
+    await params.state.recorder.record({
       at: new Date().toISOString(),
       body,
       method: params.request.method,
@@ -1323,12 +1312,12 @@ async function handleRequest(params: { request: IncomingMessage; state: SlackSer
   if (authError) {
     return authError;
   }
-  const event: SlackRecorderEvent = {
+  const event: RecorderEvent = {
     at: new Date().toISOString(),
     body: redactSlackAuthFields(body),
     method: params.request.method ?? "GET",
     path: url.pathname,
-    query: redactSlackAuthQuery(query),
+    query: redactSlackAuthFields(query),
     type: "api",
   };
   const response = await handleSlackApi({
@@ -1348,7 +1337,9 @@ async function handleRequest(params: { request: IncomingMessage; state: SlackSer
   if (methodMatch[1] === "auth.test" || methodMatch[1] === "chat.postMessage") {
     event.accepted = committed;
   }
-  await appendEvent(params.state, event, mutation && committed);
+  await (mutation && committed
+    ? params.state.recorder.recordCommitted(event)
+    : params.state.recorder.record(event));
   return response;
 }
 

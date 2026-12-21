@@ -25,7 +25,7 @@ export type WebhookResponse = {
   status: number;
 };
 
-export const MAX_CONCURRENT_WEBHOOK_DNS_LOOKUPS = 8;
+const MAX_CONCURRENT_WEBHOOK_DNS_LOOKUPS = 8;
 
 const BLOCKED_IPV4_ADDRESSES = createBlockedIpv4Addresses();
 const BLOCKED_IPV6_ADDRESSES = createBlockedIpv6Addresses();

@@ -1,3 +1,4 @@
+import { requirePositiveLimit } from "./limits.js";
 import { Buffer } from "node:buffer";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
@@ -41,7 +42,7 @@ const IV_LENGTH = 12;
 const MAX_PENDING_INBOUND_MESSAGES = 1_000;
 export const MAX_WHATSAPP_NOISE_FRAME_BYTES = 2 * 1024 * 1024;
 export const MAX_WHATSAPP_WEBSOCKET_BUFFERED_BYTES = 4 * 1024 * 1024;
-export const MAX_WHATSAPP_WEBSOCKET_MESSAGE_BYTES = 4 * 1024 * 1024;
+const MAX_WHATSAPP_WEBSOCKET_MESSAGE_BYTES = 4 * 1024 * 1024;
 export const MAX_WHATSAPP_NOISE_BUFFER_CHUNKS = 1_024;
 export const MAX_WHATSAPP_NOISE_FRAMES_PER_MESSAGE = 1_024;
 export const WHATSAPP_WEBSOCKET_SEND_TIMEOUT_MS = 5_000;
@@ -52,12 +53,12 @@ const MAX_WHATSAPP_PENDING_ACKNOWLEDGEMENT_AGE_MS = 5 * 60 * 1_000;
 const MAX_WHATSAPP_RECENT_ACKNOWLEDGEMENTS = 10_000;
 const MAX_NODE_TIMER_DELAY_MS = 2_147_483_647;
 export const MAX_WHATSAPP_WEBSOCKET_FRAGMENTS = 1_024;
-export const MAX_WHATSAPP_SIGNAL_BUNDLES = 1_024;
-export const MAX_WHATSAPP_SIGNAL_PREKEYS_PER_BUNDLE = 32;
-export const MAX_WHATSAPP_SIGNAL_SESSIONS_PER_BUNDLE = 32;
+const MAX_WHATSAPP_SIGNAL_BUNDLES = 1_024;
+const MAX_WHATSAPP_SIGNAL_PREKEYS_PER_BUNDLE = 32;
+const MAX_WHATSAPP_SIGNAL_SESSIONS_PER_BUNDLE = 32;
 export const MAX_WHATSAPP_WEBSOCKET_CLOSE_REASON_BYTES = 123;
-export const WHATSAPP_MESSAGE_ACCEPTANCE_TIMEOUT_MS = 5_000;
-export const WHATSAPP_SIGNAL_PREKEY_RESERVATION_TTL_MS = 5 * 60 * 1_000;
+const WHATSAPP_MESSAGE_ACCEPTANCE_TIMEOUT_MS = 5_000;
+const WHATSAPP_SIGNAL_PREKEY_RESERVATION_TTL_MS = 5 * 60 * 1_000;
 type NodeBuffer = Buffer<ArrayBufferLike>;
 type WhatsAppWebSocketRawData = NodeBuffer | ArrayBuffer | NodeBuffer[];
 type WhatsAppWebSocketSendTarget = {
@@ -113,7 +114,7 @@ export type WhatsAppBaileysInboundMessage = {
   pushName?: string | undefined;
 };
 
-export type WhatsAppBaileysAudioMessage = {
+type WhatsAppBaileysAudioMessage = {
   fileEncSha256: Buffer;
   fileLength: number;
   fileSha256: Buffer;
@@ -126,11 +127,10 @@ export type WhatsAppBaileysAudioMessage = {
 };
 
 export function resolveMaxPendingWhatsAppInboundMessages(value: number | undefined): number {
-  const resolved = value ?? MAX_PENDING_INBOUND_MESSAGES;
-  if (!Number.isSafeInteger(resolved) || resolved < 1) {
-    throw new Error("WhatsApp maxPendingInboundMessages must be a positive safe integer.");
-  }
-  return resolved;
+  return requirePositiveLimit(
+    value ?? MAX_PENDING_INBOUND_MESSAGES,
+    "WhatsApp maxPendingInboundMessages",
+  );
 }
 
 export type MockSignalBundle = {
@@ -234,15 +234,9 @@ export class WhatsAppSignalBundleStore {
       options.messageAcceptanceTimeoutMs ?? WHATSAPP_MESSAGE_ACCEPTANCE_TIMEOUT_MS;
     const preKeyReservationTtlMs =
       options.preKeyReservationTtlMs ?? WHATSAPP_SIGNAL_PREKEY_RESERVATION_TTL_MS;
-    if (!Number.isSafeInteger(maxBundles) || maxBundles < 1) {
-      throw new Error("WhatsApp maxSignalBundles must be a positive safe integer.");
-    }
-    if (!Number.isSafeInteger(maxSessionsPerBundle) || maxSessionsPerBundle < 1) {
-      throw new Error("WhatsApp maxSignalSessionsPerBundle must be a positive safe integer.");
-    }
-    if (!Number.isSafeInteger(maxPreKeysPerBundle) || maxPreKeysPerBundle < 1) {
-      throw new Error("WhatsApp maxSignalPreKeysPerBundle must be a positive safe integer.");
-    }
+    requirePositiveLimit(maxBundles, "WhatsApp maxSignalBundles");
+    requirePositiveLimit(maxSessionsPerBundle, "WhatsApp maxSignalSessionsPerBundle");
+    requirePositiveLimit(maxPreKeysPerBundle, "WhatsApp maxSignalPreKeysPerBundle");
     if (
       !Number.isSafeInteger(messageAcceptanceTimeoutMs) ||
       messageAcceptanceTimeoutMs < 1 ||
@@ -252,21 +246,10 @@ export class WhatsAppSignalBundleStore {
         `WhatsApp messageAcceptanceTimeoutMs must be a positive integer no greater than ${MAX_NODE_TIMER_DELAY_MS}.`,
       );
     }
-    if (!Number.isSafeInteger(preKeyReservationTtlMs) || preKeyReservationTtlMs < 1) {
-      throw new Error("WhatsApp preKeyReservationTtlMs must be a positive safe integer.");
-    }
-    if (!Number.isSafeInteger(maxPendingAcknowledgements) || maxPendingAcknowledgements < 1) {
-      throw new Error("WhatsApp maxPendingAcknowledgements must be a positive safe integer.");
-    }
-    if (!Number.isSafeInteger(maxRecentAcknowledgements) || maxRecentAcknowledgements < 1) {
-      throw new Error("WhatsApp maxRecentAcknowledgements must be a positive safe integer.");
-    }
-    if (
-      !Number.isSafeInteger(maxPendingAcknowledgementAgeMs) ||
-      maxPendingAcknowledgementAgeMs < 1
-    ) {
-      throw new Error("WhatsApp maxPendingAcknowledgementAgeMs must be a positive safe integer.");
-    }
+    requirePositiveLimit(preKeyReservationTtlMs, "WhatsApp preKeyReservationTtlMs");
+    requirePositiveLimit(maxPendingAcknowledgements, "WhatsApp maxPendingAcknowledgements");
+    requirePositiveLimit(maxRecentAcknowledgements, "WhatsApp maxRecentAcknowledgements");
+    requirePositiveLimit(maxPendingAcknowledgementAgeMs, "WhatsApp maxPendingAcknowledgementAgeMs");
     this.#maxPreKeysPerBundle = maxPreKeysPerBundle;
     this.#maxSessionsPerBundle = maxSessionsPerBundle;
     this.#maxTerminalAcceptances = Math.min(

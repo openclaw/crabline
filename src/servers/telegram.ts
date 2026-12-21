@@ -20,8 +20,13 @@ import {
   RequestBodyTooLargeError,
   writeResponse,
 } from "./http.js";
-import { createServerRecorder, type ServerEventObserver, type ServerRecorder } from "./recorder.js";
-import { resolveMaxPendingInboundEvents } from "./pending-events.js";
+import {
+  createServerRecorder,
+  type ServerEventObserver,
+  type RecorderEvent,
+  type ServerRecorder,
+} from "./recorder.js";
+import { resolveMaxPendingInboundEvents } from "./limits.js";
 import {
   postWebhookRequest,
   validateWebhookTarget,
@@ -115,17 +120,6 @@ const TELEGRAM_CHAT_UPDATE_FIELDS = [
   "my_chat_member",
   "removed_chat_boost",
 ] as const;
-
-type TelegramServerEvent = {
-  accepted?: boolean | undefined;
-  messageId?: number;
-  at: string;
-  body?: unknown;
-  method: string;
-  path: string;
-  query: Record<string, string>;
-  type: "admin" | "api";
-};
 
 type TelegramWebhook = {
   lastErrorDate?: number;
@@ -870,10 +864,6 @@ function telegramStoredChatId(value: unknown): number | undefined {
   }
   const chatId = toIntegerValue(value);
   return chatId !== undefined && isTelegramUsernameChatId(chatId) ? chatId : undefined;
-}
-
-async function appendEvent(state: TelegramServerState, event: TelegramServerEvent) {
-  await state.recorder.record(event);
 }
 
 function isTelegramMultipartFile(value: unknown): value is TelegramMultipartFile {
@@ -1914,7 +1904,7 @@ async function handleTelegramAdminInbound(params: {
     const reservedNextMessageId = params.state.nextMessageIds.get(updateChatKey)!;
     const reservedNextUpdateId = params.state.nextUpdateId;
     try {
-      await appendEvent(params.state, {
+      await params.state.recorder.record({
         at: new Date().toISOString(),
         body: params.body,
         method: params.request.method ?? "POST",
@@ -2618,7 +2608,7 @@ async function handleRequest(params: { request: IncomingMessage; state: Telegram
   if (!isJsonObject(body)) {
     return telegramError("Bad Request: can't parse JSON object");
   }
-  const event: TelegramServerEvent = {
+  const event: RecorderEvent = {
     at: new Date().toISOString(),
     body: redactTelegramSecrets(body),
     method: requestMethod,
@@ -2644,7 +2634,7 @@ async function handleRequest(params: { request: IncomingMessage; state: Telegram
       }
     }
     try {
-      await appendEvent(params.state, event);
+      await params.state.recorder.record(event);
     } catch (error) {
       if (!event.accepted) {
         throw error;
@@ -2659,7 +2649,7 @@ async function handleRequest(params: { request: IncomingMessage; state: Telegram
     state: params.state,
   });
   event.accepted = response.ok;
-  await appendEvent(params.state, event);
+  await params.state.recorder.record(event);
   return response;
 }
 

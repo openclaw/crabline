@@ -17,10 +17,14 @@ import {
   queryRecord,
   RequestBodyTooLargeError,
   startHttpJsonServer,
-  type ServerRequestEvent,
 } from "./http.js";
-import { createServerRecorder, type ServerRecorder, type ServerEventObserver } from "./recorder.js";
-import { resolveMaxPendingInboundEvents } from "./pending-events.js";
+import {
+  createServerRecorder,
+  type RecorderEvent,
+  type ServerRecorder,
+  type ServerEventObserver,
+} from "./recorder.js";
+import { resolveMaxPendingInboundEvents, resolvePositiveLimit } from "./limits.js";
 import { closeWebSocketServer } from "./websocket.js";
 
 const DEFAULT_WEBSOCKET_AUTHENTICATION_TIMEOUT_MS = 5_000;
@@ -36,16 +40,6 @@ const MATTERMOST_ID_PATTERN = /^[a-z0-9]{26}(?![\s\S])/u;
 const MATTERMOST_USERNAME_PATTERN = /^[a-z0-9._-]{1,64}$/u;
 const MATTERMOST_CHANNEL_TYPES = new Set(["D", "G", "O", "P"]);
 const MATTERMOST_RESTRICTED_USERNAMES = new Set(["all", "channel", "matterbot", "system"]);
-
-function resolvePositiveLimit(value: number | undefined, name: string, fallback: number): number {
-  if (value === undefined) {
-    return fallback;
-  }
-  if (!Number.isSafeInteger(value) || value < 1) {
-    throw new Error(`${name} must be a positive safe integer.`);
-  }
-  return value;
-}
 
 type MattermostPost = {
   channel_id: string;
@@ -83,8 +77,7 @@ type MattermostWebSocketEvent = {
   data: Record<string, unknown>;
   event: string;
 };
-type MattermostRecorderEvent = ServerRequestEvent & {
-  accepted?: boolean | undefined;
+type MattermostRecorderEvent = RecorderEvent & {
   channel?: MattermostChannel | undefined;
 };
 
@@ -164,14 +157,6 @@ export function mattermostId(value: string): string {
 
 function mattermostDirectChannelName(firstUserId: string, secondUserId: string): string {
   return [firstUserId, secondUserId].sort().join("__");
-}
-
-async function appendEvent(
-  state: MattermostServerState,
-  event: ServerRequestEvent,
-  committed = false,
-): Promise<void> {
-  await (committed ? state.recorder.recordCommitted(event) : state.recorder.record(event));
 }
 
 function authorized(request: IncomingMessage, token: string): boolean {
@@ -925,7 +910,7 @@ async function handleRequest(request: IncomingMessage, state: MattermostServerSt
     if (!isJsonObject(body)) {
       return jsonResponse({ error: "Request body must be a JSON object", ok: false }, 400);
     }
-    await appendEvent(state, {
+    await state.recorder.record({
       at: new Date().toISOString(),
       body,
       method,
@@ -984,7 +969,9 @@ async function handleRequest(request: IncomingMessage, state: MattermostServerSt
     event.channel = channelId ? state.channels.get(channelId) : undefined;
   }
   event.accepted ??= response.ok;
-  await appendEvent(state, event, response.ok && method !== "GET");
+  await (response.ok && method !== "GET"
+    ? state.recorder.recordCommitted(event)
+    : state.recorder.record(event));
   return response;
 }
 

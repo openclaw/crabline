@@ -17,16 +17,16 @@ import {
   readInteger,
   readTrimmedString,
   RequestBodyTooLargeError,
-  type ServerRequestEvent,
   writeResponse,
 } from "./http.js";
 import {
   createServerRecorder,
+  type RecorderEvent,
   type ServerRecorder,
   ServerRecorderCommittedError,
   type ServerEventObserver,
 } from "./recorder.js";
-import { resolveMaxPendingInboundEvents } from "./pending-events.js";
+import { resolveMaxPendingInboundEvents } from "./limits.js";
 
 type SignalServerState = {
   account: string;
@@ -75,10 +75,6 @@ type SignalRpcResult =
       record: boolean;
       response: Response;
     };
-type SignalRecorderEvent = ServerRequestEvent & {
-  accepted?: boolean | undefined;
-};
-
 export type SignalServerManifest = {
   account: string;
   adminToken: string;
@@ -111,14 +107,6 @@ export type StartSignalServerParams = {
   maxPendingInboundEvents?: number | undefined;
   maxSseClients?: number | undefined;
 };
-
-async function appendEvent(
-  state: SignalServerState,
-  event: SignalRecorderEvent,
-  committed = false,
-): Promise<void> {
-  await (committed ? state.recorder.recordCommitted(event) : state.recorder.record(event));
-}
 
 function rpcResponse(id: unknown, result: unknown): Response {
   return jsonResponse({ id: id ?? null, jsonrpc: "2.0", result });
@@ -777,7 +765,7 @@ async function processSignalRpc(params: {
   return serializeSignalTimestampCommit(params.state, async () => {
     const rpc = await handleRpc({ body: params.body, state: params.state });
     if (rpc.record) {
-      const event: SignalRecorderEvent = {
+      const event: RecorderEvent = {
         accepted: rpc.accepted,
         at: new Date().toISOString(),
         body: params.body,
@@ -788,7 +776,7 @@ async function processSignalRpc(params: {
       };
       if (rpc.accepted) {
         try {
-          await appendEvent(params.state, event);
+          await params.state.recorder.record(event);
         } catch (error) {
           if (!(error instanceof ServerRecorderCommittedError)) {
             throw error;
@@ -796,7 +784,9 @@ async function processSignalRpc(params: {
         }
         commitSignalTimestamp(params.state, rpc.timestamp);
       } else {
-        await appendEvent(params.state, event, rpc.response.status === 204);
+        await (rpc.response.status === 204
+          ? params.state.recorder.recordCommitted(event)
+          : params.state.recorder.record(event));
       }
     }
     return rpc.response;
@@ -828,7 +818,7 @@ async function handleRequest(params: {
     }
     params.state.pendingSseClients += 1;
     try {
-      await appendEvent(params.state, {
+      await params.state.recorder.record({
         at: new Date().toISOString(),
         method: "GET",
         path: url.pathname,
@@ -879,7 +869,7 @@ async function handleRequest(params: {
         await writeResponse(params.response, fetchResponse);
         return;
       }
-      await appendEvent(params.state, {
+      await params.state.recorder.record({
         at: new Date().toISOString(),
         body,
         method: "POST",
@@ -890,7 +880,7 @@ async function handleRequest(params: {
       fetchResponse = await processSignalAdminInbound({ body, state: params.state });
     }
   } else if (url.pathname === "/api/v1/check" && params.request.method === "GET") {
-    await appendEvent(params.state, {
+    await params.state.recorder.record({
       accepted: true,
       at: new Date().toISOString(),
       method: "GET",

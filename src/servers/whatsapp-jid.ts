@@ -25,7 +25,7 @@ export function canonicalizeWhatsAppUserCorrelationJid(value: string): string | 
   return `${jid.slice(0, separator).split(/[_:]/u, 1)[0]}@${jid.slice(separator + 1)}`;
 }
 
-export function canonicalizeWhatsAppGroupJid(value: string): string | undefined {
+function canonicalizeWhatsAppGroupJid(value: string): string | undefined {
   const match = WHATSAPP_GROUP_JID_RE.exec(value.trim());
   return match ? `${match[1]}@g.us` : undefined;
 }
