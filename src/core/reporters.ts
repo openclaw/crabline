@@ -62,7 +62,7 @@ export function formatRunResultText(result: CommandRunResult | SuiteRunResult): 
   return formatSingleResult(result);
 }
 
-export type JsonFormatResult = {
+type JsonFormatResult = {
   ok: boolean;
   output: string;
 };

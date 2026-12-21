@@ -1,8 +1,7 @@
-import path from "node:path";
 import { CrablineError } from "../../core/errors.js";
 import type { ProviderConfig } from "../../config/schema.js";
 import { isMatrixEventId, isMatrixRoomId, isMatrixUserId } from "../../matrix-ids.js";
-import { LocalMockProviderAdapter } from "../local-mock.js";
+import { LocalMockProviderAdapter, localWebhookOptions } from "../local-mock.js";
 import type { ProviderAdapter } from "../types.js";
 import {
   getBuiltinTargetCodec,
@@ -63,16 +62,10 @@ export class MatrixProviderAdapter extends LocalMockProviderAdapter implements P
       config,
       id,
       options: {
-        defaultWebhook: { host: "127.0.0.1", path: "/matrix/webhook", port: 8797 },
+        ...localWebhookOptions("matrix", id, config),
         endpointLabel: "webhook endpoint",
         matchesThread: matchesMatrixThread,
         normalizeWebhookPayload: (payload) => normalizeMatrixWebhookPayload(payload, botUserId),
-        platform: "matrix",
-        publicUrl: config.matrix?.webhook.publicUrl,
-        recorderPath: config.matrix?.recorder.path
-          ? path.resolve(config.matrix.recorder.path)
-          : undefined,
-        webhook: config.matrix?.webhook,
       },
     });
   }

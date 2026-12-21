@@ -1,7 +1,6 @@
-import path from "node:path";
 import { CrablineError } from "../../core/errors.js";
 import type { ProviderConfig } from "../../config/schema.js";
-import { LocalMockProviderAdapter } from "../local-mock.js";
+import { LocalMockProviderAdapter, localWebhookOptions } from "../local-mock.js";
 import type { ProviderAdapter } from "../types.js";
 import { getBuiltinTargetCodec, ZALO_ID_RULE } from "../target-normalizers.js";
 import {
@@ -57,16 +56,10 @@ export class ZaloProviderAdapter extends LocalMockProviderAdapter implements Pro
               },
             }
           : {}),
-        defaultWebhook: { host: "127.0.0.1", path: "/zalo/webhook", port: 8794 },
+        ...localWebhookOptions("zalo", id, config),
         endpointLabel: "webhook endpoint",
         matchesThread: matchesZaloTarget,
         normalizeWebhookPayload: normalizeZaloWebhookPayload,
-        platform: "zalo",
-        publicUrl: config.zalo?.webhook.publicUrl,
-        recorderPath: config.zalo?.recorder.path
-          ? path.resolve(config.zalo.recorder.path)
-          : undefined,
-        webhook: config.zalo?.webhook,
       },
     });
   }

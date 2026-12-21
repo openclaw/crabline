@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ManifestSchema } from "../src/config/schema.js";
+import { BUILTIN_ADAPTERS, ManifestSchema } from "../src/config/schema.js";
 
 const TIMER_MAX_ERROR = "timer duration must be at most 2147483647ms";
 const TIMER_CONFIG_CASES = [
@@ -953,47 +953,45 @@ describe("manifest schema", () => {
     ).toThrow(/script configuration requires adapter=script, got adapter=slack/u);
   });
 
-  it("parses a built-in slack provider with webhook defaults", () => {
-    const manifest = ManifestSchema.parse({
-      configVersion: 1,
-      fixtures: [
-        {
-          id: "slack-agent",
-          mode: "agent",
-          provider: "slack",
-          target: {
-            channelId: "C1234567890",
-            id: "C1234567890",
-          },
-        },
-      ],
-      providers: {
-        slack: {
-          adapter: "slack",
-          slack: {},
-        },
-      },
-    });
-
-    expect(manifest.providers["slack"]?.platform).toBe("slack");
-    expect(manifest.providers["slack"]?.slack?.webhook.port).toBe(8787);
-    expect(manifest.providers["slack"]?.slack?.webhook.path).toBe("/slack/events");
-  });
-
-  it("rejects slack providers on the wrong platform", () => {
-    expect(() =>
-      ManifestSchema.parse({
-        configVersion: 1,
-        fixtures: [],
+  it.each([
+    ["discord", "/discord/interactions", 8788],
+    ["feishu", "/feishu/webhook", 8795],
+    ["googlechat", "/googlechat/webhook", 8792],
+    ["imessage", "/imessage/webhook", 8796],
+    ["matrix", "/matrix/webhook", 8797],
+    ["mattermost", "/mattermost/webhook", 8793],
+    ["msteams", "/msteams/webhook", 8791],
+    ["slack", "/slack/events", 8787],
+    ["telegram", "/telegram/webhook", 8790],
+    ["whatsapp", "/whatsapp/webhook", 8789],
+    ["zalo", "/zalo/webhook", 8794],
+  ] as const)(
+    "applies %s webhook defaults to missing and partial blocks",
+    (adapter, path, port) => {
+      const { providers } = ManifestSchema.parse({
         providers: {
-          slack: {
-            adapter: "slack",
-            platform: "discord",
-          },
+          defaults: { adapter, [adapter]: {} },
+          custom: { adapter, [adapter]: { webhook: { port: 0 } } },
         },
-      }),
-    ).toThrow(/slack adapter must use platform=slack/);
-  });
+      });
+      expect(providers.defaults?.platform).toBe(adapter);
+      expect(providers.defaults?.[adapter]).toMatchObject({
+        recorder: {},
+        webhook: { host: "127.0.0.1", path, port },
+      });
+      expect(providers.custom?.[adapter]?.webhook).toEqual({ host: "127.0.0.1", path, port: 0 });
+    },
+  );
+
+  it.each(BUILTIN_ADAPTERS.filter((adapter) => adapter !== "script"))(
+    "rejects %s on the wrong platform",
+    (adapter) => {
+      const platform = adapter === "discord" ? "slack" : "discord";
+      expect(() => ManifestSchema.parse({ providers: { local: { adapter, platform } } })).toThrow(
+        `${adapter} adapter must use platform=${adapter}`,
+      );
+    },
+  );
 
   it("parses discord, matrix, and imessage provider config", () => {
     const manifest = ManifestSchema.parse({
@@ -1061,21 +1059,6 @@ describe("manifest schema", () => {
         },
       }),
     ).toThrow(/password/u);
-  });
-
-  it("rejects discord adapter on a non-discord platform", () => {
-    expect(() =>
-      ManifestSchema.parse({
-        configVersion: 1,
-        fixtures: [],
-        providers: {
-          discord: {
-            adapter: "discord",
-            platform: "slack",
-          },
-        },
-      }),
-    ).toThrow(/discord adapter must use platform=discord/u);
   });
 
   it("parses built-in telegram, whatsapp, feishu, googlechat, mattermost, msteams, and zalo provider config", () => {
@@ -1198,99 +1181,6 @@ describe("manifest schema", () => {
     expect(manifest.providers["whatsapp"]?.platform).toBe("whatsapp");
     expect(manifest.providers["zalo"]?.zalo?.webhook.port).toBe(8794);
     expect(manifest.providers["zalo"]?.platform).toBe("zalo");
-  });
-
-  it("rejects built-in telegram, whatsapp, feishu, googlechat, mattermost, msteams, and zalo adapters on the wrong platform", () => {
-    expect(() =>
-      ManifestSchema.parse({
-        configVersion: 1,
-        fixtures: [],
-        providers: {
-          feishu: {
-            adapter: "feishu",
-            platform: "zalo",
-          },
-        },
-      }),
-    ).toThrow(/feishu adapter must use platform=feishu/u);
-
-    expect(() =>
-      ManifestSchema.parse({
-        configVersion: 1,
-        fixtures: [],
-        providers: {
-          googlechat: {
-            adapter: "googlechat",
-            platform: "msteams",
-          },
-        },
-      }),
-    ).toThrow(/googlechat adapter must use platform=googlechat/u);
-
-    expect(() =>
-      ManifestSchema.parse({
-        configVersion: 1,
-        fixtures: [],
-        providers: {
-          mattermost: {
-            adapter: "mattermost",
-            platform: "feishu",
-          },
-        },
-      }),
-    ).toThrow(/mattermost adapter must use platform=mattermost/u);
-
-    expect(() =>
-      ManifestSchema.parse({
-        configVersion: 1,
-        fixtures: [],
-        providers: {
-          msteams: {
-            adapter: "msteams",
-            platform: "googlechat",
-          },
-        },
-      }),
-    ).toThrow(/msteams adapter must use platform=msteams/u);
-
-    expect(() =>
-      ManifestSchema.parse({
-        configVersion: 1,
-        fixtures: [],
-        providers: {
-          telegram: {
-            adapter: "telegram",
-            platform: "discord",
-          },
-        },
-      }),
-    ).toThrow(/telegram adapter must use platform=telegram/u);
-
-    expect(() =>
-      ManifestSchema.parse({
-        configVersion: 1,
-        fixtures: [],
-        providers: {
-          whatsapp: {
-            adapter: "whatsapp",
-            platform: "telegram",
-          },
-        },
-      }),
-    ).toThrow(/whatsapp adapter must use platform=whatsapp/u);
-
-    expect(() =>
-      ManifestSchema.parse({
-        configVersion: 1,
-        fixtures: [],
-        providers: {
-          zalo: {
-            adapter: "zalo",
-            platform: "zalouser",
-          },
-        },
-      }),
-    ).toThrow(/zalo adapter must use platform=zalo/u);
   });
 
   it("requires platform only for script providers", () => {

@@ -1,6 +1,7 @@
 import { validateHeaderValue } from "node:http";
 import { BlockList, isIP } from "node:net";
 import { z } from "zod";
+import { DEFAULT_WEBHOOKS } from "./webhooks.js";
 import { isCanonicalHttpPath } from "../core/http-path.js";
 import { isValidNonceFixtureId, NONCE_FIXTURE_ID_ERROR } from "../core/nonces.js";
 import { inboundRegexSafetyError } from "../core/safe-regex.js";
@@ -129,19 +130,17 @@ const NonBlankSecretSchema = z
   .min(1)
   .refine((value) => value.trim().length > 0, "secret must not be blank");
 
-const HeaderValueSchema = z
-  .string()
-  .min(1)
-  .refine((value) => value.trim().length > 0, "secret must not be blank")
-  .refine((value) => value === value.trim(), "secret must not contain surrounding whitespace")
-  .refine((value) => {
-    try {
-      validateHeaderValue("x-crabline-secret", value);
-      return true;
-    } catch {
-      return false;
-    }
-  }, "secret must be a valid HTTP header value");
+const HeaderValueSchema = NonBlankSecretSchema.refine(
+  (value) => value === value.trim(),
+  "secret must not contain surrounding whitespace",
+).refine((value) => {
+  try {
+    validateHeaderValue("x-crabline-secret", value);
+    return true;
+  } catch {
+    return false;
+  }
+}, "secret must be a valid HTTP header value");
 
 const WebhookPathSchema = z
   .string()
@@ -250,36 +249,24 @@ const ScriptConfigSchema = z.strictObject({
   shell: z.string().min(1).optional(),
 });
 
-const SlackRecorderSchema = z.strictObject({
-  path: z.string().min(1).optional(),
-});
+const RecorderSchema = z.strictObject({ path: z.string().min(1).optional() }).default({});
 
-const SlackWebhookSchema = z.strictObject({
-  host: z.string().min(1).default("127.0.0.1"),
-  path: WebhookPathSchema.default("/slack/events"),
-  port: z.number().int().min(0).max(65_535).default(8787),
-  publicUrl: HttpUrlSchema.optional(),
-});
+function webhookSchema(adapter: keyof typeof DEFAULT_WEBHOOKS) {
+  const defaults = DEFAULT_WEBHOOKS[adapter];
+  return z
+    .strictObject({
+      host: z.string().min(1).default(defaults.host),
+      path: WebhookPathSchema.default(defaults.path),
+      port: z.number().int().min(0).max(65_535).default(defaults.port),
+      publicUrl: (adapter === "msteams" ? HttpsUrlSchema : HttpUrlSchema).optional(),
+    })
+    .default(defaults);
+}
 
 const SlackConfigSchema = z.strictObject({
-  recorder: SlackRecorderSchema.default({}),
+  recorder: RecorderSchema,
   signingSecret: NonBlankSecretSchema.optional(),
-  webhook: SlackWebhookSchema.default({
-    host: "127.0.0.1",
-    path: "/slack/events",
-    port: 8787,
-  }),
-});
-
-const DiscordRecorderSchema = z.strictObject({
-  path: z.string().min(1).optional(),
-});
-
-const DiscordWebhookSchema = z.strictObject({
-  host: z.string().min(1).default("127.0.0.1"),
-  path: WebhookPathSchema.default("/discord/interactions"),
-  port: z.number().int().min(0).max(65_535).default(8788),
-  publicUrl: HttpUrlSchema.optional(),
+  webhook: webhookSchema("slack"),
 });
 
 const DiscordConfigSchema = z.strictObject({
@@ -288,23 +275,8 @@ const DiscordConfigSchema = z.strictObject({
   gatewayDurationMs: TimerMsSchema.min(1000).default(180_000),
   mentionRoleIds: z.array(z.string().min(1)).optional(),
   publicKey: z.string().min(1).optional(),
-  recorder: DiscordRecorderSchema.default({}),
-  webhook: DiscordWebhookSchema.default({
-    host: "127.0.0.1",
-    path: "/discord/interactions",
-    port: 8788,
-  }),
-});
-
-const WhatsAppRecorderSchema = z.strictObject({
-  path: z.string().min(1).optional(),
-});
-
-const WhatsAppWebhookSchema = z.strictObject({
-  host: z.string().min(1).default("127.0.0.1"),
-  path: WebhookPathSchema.default("/whatsapp/webhook"),
-  port: z.number().int().min(0).max(65_535).default(8789),
-  publicUrl: HttpUrlSchema.optional(),
+  recorder: RecorderSchema,
+  webhook: webhookSchema("discord"),
 });
 
 const WhatsAppConfigSchema = z.strictObject({
@@ -313,30 +285,15 @@ const WhatsAppConfigSchema = z.strictObject({
   apiVersion: z.string().min(1).optional(),
   appSecret: z.string().min(1).optional(),
   phoneNumberId: z.string().min(1).optional(),
-  recorder: WhatsAppRecorderSchema.default({}),
+  recorder: RecorderSchema,
   userName: z.string().min(1).optional(),
   verifyToken: z.string().min(1).optional(),
-  webhook: WhatsAppWebhookSchema.default({
-    host: "127.0.0.1",
-    path: "/whatsapp/webhook",
-    port: 8789,
-  }),
+  webhook: webhookSchema("whatsapp"),
 });
 
 const MsTeamsFederatedSchema = z.strictObject({
   clientAudience: z.string().min(1).optional(),
   clientId: z.string().min(1),
-});
-
-const MsTeamsRecorderSchema = z.strictObject({
-  path: z.string().min(1).optional(),
-});
-
-const MsTeamsWebhookSchema = z.strictObject({
-  host: z.string().min(1).default("127.0.0.1"),
-  path: WebhookPathSchema.default("/msteams/webhook"),
-  port: z.number().int().min(0).max(65_535).default(8791),
-  publicUrl: HttpsUrlSchema.optional(),
 });
 
 const MsTeamsConfigSchema = z.strictObject({
@@ -347,13 +304,9 @@ const MsTeamsConfigSchema = z.strictObject({
   appType: z.enum(["MultiTenant", "SingleTenant"]).optional(),
   dialogOpenTimeoutMs: TimerMsSchema.min(0).optional(),
   federated: MsTeamsFederatedSchema.optional(),
-  recorder: MsTeamsRecorderSchema.default({}),
+  recorder: RecorderSchema,
   userName: z.string().min(1).optional(),
-  webhook: MsTeamsWebhookSchema.default({
-    host: "127.0.0.1",
-    path: "/msteams/webhook",
-    port: 8791,
-  }),
+  webhook: webhookSchema("msteams"),
 });
 
 const GoogleChatCredentialsSchema = z
@@ -363,17 +316,6 @@ const GoogleChatCredentialsSchema = z
     project_id: z.string().min(1).optional(),
   })
   .passthrough();
-
-const GoogleChatRecorderSchema = z.strictObject({
-  path: z.string().min(1).optional(),
-});
-
-const GoogleChatWebhookSchema = z.strictObject({
-  host: z.string().min(1).default("127.0.0.1"),
-  path: WebhookPathSchema.default("/googlechat/webhook"),
-  port: z.number().int().min(0).max(65_535).default(8792),
-  publicUrl: HttpUrlSchema.optional(),
-});
 
 const GoogleChatConfigSchema = z
   .strictObject({
@@ -386,14 +328,10 @@ const GoogleChatConfigSchema = z
     pubsubAudience: z.string().min(1).optional(),
     pubsubServiceAccountEmail: z.string().min(1).optional(),
     pubsubTopic: z.string().min(1).optional(),
-    recorder: GoogleChatRecorderSchema.default({}),
+    recorder: RecorderSchema,
     useApplicationDefaultCredentials: z.boolean().optional(),
     userName: z.string().min(1).optional(),
-    webhook: GoogleChatWebhookSchema.default({
-      host: "127.0.0.1",
-      path: "/googlechat/webhook",
-      port: 8792,
-    }),
+    webhook: webhookSchema("googlechat"),
   })
   .superRefine((value, ctx) => {
     if (
@@ -419,23 +357,12 @@ const TelegramLongPollingSchema = z.strictObject({
   timeout: z.number().int().min(0).optional(),
 });
 
-const TelegramRecorderSchema = z.strictObject({
-  path: z.string().min(1).optional(),
-});
-
-const TelegramWebhookSchema = z.strictObject({
-  host: z.string().min(1).default("127.0.0.1"),
-  path: WebhookPathSchema.default("/telegram/webhook"),
-  port: z.number().int().min(0).max(65_535).default(8790),
-  publicUrl: HttpUrlSchema.optional(),
-});
-
 const TelegramConfigSchema = z.strictObject({
   apiUrl: HttpUrlSchema.optional(),
   botToken: z.string().min(1).optional(),
   longPolling: TelegramLongPollingSchema.optional(),
   mode: z.enum(["auto", "polling", "webhook"]).default("auto"),
-  recorder: TelegramRecorderSchema.default({}),
+  recorder: RecorderSchema,
   secretToken: z
     .string()
     .regex(
@@ -444,43 +371,17 @@ const TelegramConfigSchema = z.strictObject({
     )
     .optional(),
   userName: z.string().min(1).optional(),
-  webhook: TelegramWebhookSchema.default({
-    host: "127.0.0.1",
-    path: "/telegram/webhook",
-    port: 8790,
-  }),
+  webhook: webhookSchema("telegram"),
 });
 
 const FeishuConfigSchema = z.strictObject({
   appId: z.string().min(1).optional(),
   appSecret: z.string().min(1).optional(),
   encryptKey: NonBlankSecretSchema.optional(),
-  recorder: z.strictObject({ path: z.string().min(1).optional() }).default({}),
+  recorder: RecorderSchema,
   userName: z.string().min(1).optional(),
   verificationToken: NonBlankSecretSchema.optional(),
-  webhook: z
-    .strictObject({
-      host: z.string().min(1).default("127.0.0.1"),
-      path: WebhookPathSchema.default("/feishu/webhook"),
-      port: z.number().int().min(0).max(65_535).default(8795),
-      publicUrl: HttpUrlSchema.optional(),
-    })
-    .default({
-      host: "127.0.0.1",
-      path: "/feishu/webhook",
-      port: 8795,
-    }),
-});
-
-const MattermostRecorderSchema = z.strictObject({
-  path: z.string().min(1).optional(),
-});
-
-const MattermostWebhookSchema = z.strictObject({
-  host: z.string().min(1).default("127.0.0.1"),
-  path: WebhookPathSchema.default("/mattermost/webhook"),
-  port: z.number().int().min(0).max(65_535).default(8793),
-  publicUrl: HttpUrlSchema.optional(),
+  webhook: webhookSchema("feishu"),
 });
 
 const MattermostWebsocketSchema = z.strictObject({
@@ -493,13 +394,9 @@ const MattermostConfigSchema = z.strictObject({
   baseUrl: HttpUrlSchema.optional(),
   botToken: z.string().min(1).optional(),
   callbackUrl: HttpUrlSchema.optional(),
-  recorder: MattermostRecorderSchema.default({}),
+  recorder: RecorderSchema,
   userName: z.string().min(1).optional(),
-  webhook: MattermostWebhookSchema.default({
-    host: "127.0.0.1",
-    path: "/mattermost/webhook",
-    port: 8793,
-  }),
+  webhook: webhookSchema("mattermost"),
   webhookToken: z
     .string()
     .min(1)
@@ -508,26 +405,11 @@ const MattermostConfigSchema = z.strictObject({
   websocket: MattermostWebsocketSchema.optional(),
 });
 
-const ZaloRecorderSchema = z.strictObject({
-  path: z.string().min(1).optional(),
-});
-
-const ZaloWebhookSchema = z.strictObject({
-  host: z.string().min(1).default("127.0.0.1"),
-  path: WebhookPathSchema.default("/zalo/webhook"),
-  port: z.number().int().min(0).max(65_535).default(8794),
-  publicUrl: HttpUrlSchema.optional(),
-});
-
 const ZaloConfigSchema = z.strictObject({
   botToken: HeaderValueSchema.optional(),
-  recorder: ZaloRecorderSchema.default({}),
+  recorder: RecorderSchema,
   userName: z.string().min(1).optional(),
-  webhook: ZaloWebhookSchema.default({
-    host: "127.0.0.1",
-    path: "/zalo/webhook",
-    port: 8794,
-  }),
+  webhook: webhookSchema("zalo"),
   webhookSecret: HeaderValueSchema.optional(),
 });
 
@@ -548,41 +430,19 @@ const MatrixConfigSchema = z.strictObject({
   auth: z.union([MatrixAccessTokenAuthSchema, MatrixPasswordAuthSchema]).optional(),
   baseURL: HttpUrlSchema.optional(),
   commandPrefix: z.string().min(1).optional(),
-  recorder: z.strictObject({ path: z.string().min(1).optional() }).default({}),
+  recorder: RecorderSchema,
   recoveryKey: z.string().min(1).optional(),
   roomAllowlist: z.array(z.string().min(1)).optional(),
-  webhook: z
-    .strictObject({
-      host: z.string().min(1).default("127.0.0.1"),
-      path: WebhookPathSchema.default("/matrix/webhook"),
-      port: z.number().int().min(0).max(65_535).default(8797),
-      publicUrl: HttpUrlSchema.optional(),
-    })
-    .default({
-      host: "127.0.0.1",
-      path: "/matrix/webhook",
-      port: 8797,
-    }),
+  webhook: webhookSchema("matrix"),
 });
 
 const IMessageConfigSchema = z.strictObject({
   apiKey: z.string().min(1).optional(),
   gatewayDurationMs: TimerMsSchema.min(1000).default(180_000),
   local: z.boolean().optional(),
-  recorder: z.strictObject({ path: z.string().min(1).optional() }).default({}),
+  recorder: RecorderSchema,
   serverUrl: HttpUrlSchema.optional(),
-  webhook: z
-    .strictObject({
-      host: z.string().min(1).default("127.0.0.1"),
-      path: WebhookPathSchema.default("/imessage/webhook"),
-      port: z.number().int().min(0).max(65_535).default(8796),
-      publicUrl: HttpUrlSchema.optional(),
-    })
-    .default({
-      host: "127.0.0.1",
-      path: "/imessage/webhook",
-      port: 8796,
-    }),
+  webhook: webhookSchema("imessage"),
 });
 
 export const ProviderConfigSchema = z
@@ -666,98 +526,10 @@ export const ProviderConfigSchema = z
       }
     }
 
-    if (value.adapter === "loopback" && platform !== "loopback") {
+    if (value.adapter !== "script" && platform !== value.adapter) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "loopback adapter must use platform=loopback",
-        path: ["platform"],
-      });
-    }
-
-    if (value.adapter === "slack" && platform !== "slack") {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "slack adapter must use platform=slack",
-        path: ["platform"],
-      });
-    }
-
-    if (value.adapter === "discord" && platform !== "discord") {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "discord adapter must use platform=discord",
-        path: ["platform"],
-      });
-    }
-
-    if (value.adapter === "feishu" && platform !== "feishu") {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "feishu adapter must use platform=feishu",
-        path: ["platform"],
-      });
-    }
-
-    if (value.adapter === "googlechat" && platform !== "googlechat") {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "googlechat adapter must use platform=googlechat",
-        path: ["platform"],
-      });
-    }
-
-    if (value.adapter === "mattermost" && platform !== "mattermost") {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "mattermost adapter must use platform=mattermost",
-        path: ["platform"],
-      });
-    }
-
-    if (value.adapter === "msteams" && platform !== "msteams") {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "msteams adapter must use platform=msteams",
-        path: ["platform"],
-      });
-    }
-
-    if (value.adapter === "whatsapp" && platform !== "whatsapp") {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "whatsapp adapter must use platform=whatsapp",
-        path: ["platform"],
-      });
-    }
-
-    if (value.adapter === "telegram" && platform !== "telegram") {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "telegram adapter must use platform=telegram",
-        path: ["platform"],
-      });
-    }
-
-    if (value.adapter === "matrix" && platform !== "matrix") {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "matrix adapter must use platform=matrix",
-        path: ["platform"],
-      });
-    }
-
-    if (value.adapter === "imessage" && platform !== "imessage") {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "imessage adapter must use platform=imessage",
-        path: ["platform"],
-      });
-    }
-
-    if (value.adapter === "zalo" && platform !== "zalo") {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "zalo adapter must use platform=zalo",
+        message: `${value.adapter} adapter must use platform=${value.adapter}`,
         path: ["platform"],
       });
     }
@@ -767,7 +539,7 @@ export const ProviderConfigSchema = z
     platform: value.platform ?? inferProviderPlatform(value.adapter) ?? "loopback",
   }));
 
-export const FixtureSchema = z
+const FixtureSchema = z
   .strictObject({
     accountId: z.string().min(1).optional(),
     env: z.array(z.string().min(1)).default([]),

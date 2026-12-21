@@ -1,18 +1,21 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import path from "node:path";
+import { DEFAULT_WEBHOOKS } from "../../config/webhooks.js";
 import { CrablineError, ensureErrorMessage } from "../../core/errors.js";
 import { matchesInbound } from "../../core/matcher.js";
 import type { ProviderConfig } from "../../config/schema.js";
-import { LocalMockProviderAdapter, type LocalMockWebhookConfig } from "../local-mock.js";
+import {
+  isAddressInChannel,
+  LocalMockProviderAdapter,
+  localWebhookOptions,
+  settleWebhookHandlers,
+  type LocalMockWebhookConfig,
+} from "../local-mock.js";
 import {
   appendRecordedInboundBatch,
-  cloneRecordedInboundCursor,
-  createRecordedInboundCursor,
-  waitForRecordedInbound,
   watchRecordedInbound,
-  type RecordedInboundCursor,
   type RecordedInboundEnvelope,
 } from "../recorder.js";
+import { WaitCursors } from "../wait-cursors.js";
 import type {
   InboundEnvelope,
   ProbeResult,
@@ -64,12 +67,6 @@ type WhatsAppEnvironment = Partial<
   >
 >;
 
-const DEFAULT_WHATSAPP_WEBHOOK = {
-  host: "127.0.0.1",
-  path: "/whatsapp/webhook",
-  port: 8789,
-} as const;
-const MAX_WAIT_CURSORS = 64;
 const MAX_WHATSAPP_WEBHOOK_BODY_BYTES = 1024 * 1024;
 const WHATSAPP_WEBHOOK_BODY_TIMEOUT_MS = 5_000;
 const WHATSAPP_WEBHOOK_CLEANUP_GRACE_MS = 250;
@@ -192,48 +189,6 @@ export function resolveWhatsAppAdapterConfig(
 }
 
 type ResolvedWhatsAppAdapterConfig = ReturnType<typeof resolveWhatsAppAdapterConfig>;
-type WaitCursorState = {
-  active: number;
-  cursor?: RecordedInboundCursor | undefined;
-};
-
-function cursorHasAdvanced(
-  candidate: RecordedInboundCursor,
-  current: RecordedInboundCursor | undefined,
-): boolean {
-  if (!current) {
-    return true;
-  }
-  if (candidate.readState.generation !== current.readState.generation) {
-    return candidate.readState.generation > current.readState.generation;
-  }
-  if (candidate.readState.offset !== current.readState.offset) {
-    return candidate.readState.offset > current.readState.offset;
-  }
-  return candidate.buffered.length < current.buffered.length;
-}
-
-function pruneInactiveWaitCursors(cursors: Map<string, WaitCursorState>): void {
-  let inactiveCount = 0;
-  for (const state of cursors.values()) {
-    if (state.active === 0) {
-      inactiveCount++;
-    }
-  }
-  if (inactiveCount <= MAX_WAIT_CURSORS) {
-    return;
-  }
-  for (const [key, state] of cursors) {
-    if (state.active === 0) {
-      cursors.delete(key);
-      inactiveCount--;
-      if (inactiveCount <= MAX_WAIT_CURSORS) {
-        return;
-      }
-    }
-  }
-}
-
 export class WhatsAppProviderAdapter extends LocalMockProviderAdapter implements ProviderAdapter {
   readonly #config: ProviderConfig;
   readonly #env: WhatsAppEnvironment;
@@ -241,48 +196,40 @@ export class WhatsAppProviderAdapter extends LocalMockProviderAdapter implements
   readonly #publicUrl: string | undefined;
   readonly #recorderPath: string;
   readonly #webhook: LocalMockWebhookConfig | undefined;
-  #cleanedUp = false;
   #cleanupBegun = false;
   #cleanupPromise: Promise<void> | null = null;
   readonly #inFlightSends = new Set<Promise<SendResult>>();
   readonly #inFlightWebhookRequests = new Set<Promise<Response>>();
-  readonly #waitCursors = new Map<string, WaitCursorState>();
+  readonly #waitCursors = new WaitCursors("inactive");
   #server: StartedWebhookServer | null = null;
   #serverClosePromise: Promise<void> | null = null;
   #serverClosing: Promise<void> | null = null;
   #serverStarting: Promise<StartedWebhookServer> | null = null;
 
   constructor(id: string, config: ProviderConfig, _userName: string, runtime?: unknown) {
+    const options = localWebhookOptions("whatsapp", id, config);
     super({
       codec: getBuiltinTargetCodec("whatsapp"),
       config,
       id,
       options: {
-        defaultWebhook: DEFAULT_WHATSAPP_WEBHOOK,
+        ...options,
         endpointLabel: "webhook endpoint",
         normalizeWebhookPayload: normalizeWhatsAppWebhookPayload,
-        platform: "whatsapp",
-        publicUrl: config.whatsapp?.webhook.publicUrl,
-        recorderPath: config.whatsapp?.recorder.path
-          ? path.resolve(config.whatsapp.recorder.path)
-          : undefined,
-        webhook: config.whatsapp?.webhook,
       },
     });
     this.#config = config;
     this.#env = (runtime as { env?: WhatsAppEnvironment } | undefined)?.env ?? process.env;
-    this.#publicUrl = config.whatsapp?.webhook.publicUrl;
-    this.#recorderPath = config.whatsapp?.recorder.path
-      ? path.resolve(config.whatsapp.recorder.path)
-      : path.resolve(".crabline", "recorders", `${id}.jsonl`);
-    this.#webhook = config.whatsapp?.webhook;
+    this.#publicUrl = options.webhook?.publicUrl;
+    this.#recorderPath = options.recorderPath;
+    this.#webhook = options.webhook;
   }
 
   override async probe(context: ProviderContext): Promise<ProbeResult> {
     const signal = this.#operationSignal(context.signal);
     signal.throwIfAborted();
     const server = await this.#ensureWebhookServer(signal);
-    if (this.#cleanupBegun || this.#cleanedUp) {
+    if (this.#cleanupBegun) {
       throw this.#cleanedUpError();
     }
     signal.throwIfAborted();
@@ -306,7 +253,7 @@ export class WhatsAppProviderAdapter extends LocalMockProviderAdapter implements
   }
 
   override async send(context: SendContext): Promise<SendResult> {
-    if (this.#cleanupBegun || this.#cleanedUp) {
+    if (this.#cleanupBegun) {
       throw this.#cleanedUpError();
     }
     const sending = super.send(context);
@@ -343,46 +290,18 @@ export class WhatsAppProviderAdapter extends LocalMockProviderAdapter implements
       channelId,
       context.fixture.inboundMatch,
     ]);
-    const cursorState = this.#waitCursors.get(cursorKey) ?? { active: 0 };
-    const cursor = cursorState.cursor
-      ? cloneRecordedInboundCursor(cursorState.cursor)
-      : createRecordedInboundCursor();
-    cursorState.active++;
-    this.#waitCursors.delete(cursorKey);
-    this.#waitCursors.set(cursorKey, cursorState);
-    pruneInactiveWaitCursors(this.#waitCursors);
-    try {
-      const event = await waitForRecordedInbound({
-        cursor,
-        filePath: this.#recorderPath,
-        matches: (candidate) =>
-          candidate.provider === this.id &&
-          !excludedIds.has(candidate.id) &&
-          !isOutboundRecord(candidate) &&
-          isAddressInChannel(candidate.threadId, channelId) &&
-          matchesInbound(candidate, context.fixture.inboundMatch, context.nonce),
-        since: context.since,
-        signal,
-        timeoutMs: context.timeoutMs,
-      });
-      if (
-        this.#waitCursors.get(cursorKey) === cursorState &&
-        cursorHasAdvanced(cursor, cursorState.cursor)
-      ) {
-        cursorState.cursor = cursor;
-      }
-      return event;
-    } finally {
-      cursorState.active--;
-      if (
-        cursorState.active === 0 &&
-        !cursorState.cursor &&
-        this.#waitCursors.get(cursorKey) === cursorState
-      ) {
-        this.#waitCursors.delete(cursorKey);
-      }
-      pruneInactiveWaitCursors(this.#waitCursors);
-    }
+    return this.#waitCursors.wait(cursorKey, {
+      filePath: this.#recorderPath,
+      matches: (candidate) =>
+        candidate.provider === this.id &&
+        !excludedIds.has(candidate.id) &&
+        !isOutboundRecord(candidate) &&
+        isAddressInChannel(candidate.threadId, channelId) &&
+        matchesInbound(candidate, context.fixture.inboundMatch, context.nonce),
+      since: context.since,
+      signal,
+      timeoutMs: context.timeoutMs,
+    });
   }
 
   override async *watch(context: WatchContext): AsyncIterable<InboundEnvelope> {
@@ -415,7 +334,7 @@ export class WhatsAppProviderAdapter extends LocalMockProviderAdapter implements
     }
   }
 
-  beginCleanup(): void {
+  override beginCleanup(): void {
     if (this.#cleanupBegun) {
       return;
     }
@@ -427,29 +346,13 @@ export class WhatsAppProviderAdapter extends LocalMockProviderAdapter implements
 
   override async cleanup(): Promise<void> {
     this.beginCleanup();
-    this.#cleanedUp = true;
     this.#waitCursors.clear();
     this.#cleanupPromise ??= (async () => {
       const webhookRequests = [...this.#inFlightWebhookRequests];
-      const settled = Promise.allSettled(webhookRequests).then(() => undefined);
-      let webhookTimer: NodeJS.Timeout | undefined;
-      const webhookDeadline =
-        webhookRequests.length === 0
-          ? settled
-          : new Promise<never>((_, reject) => {
-              webhookTimer = setTimeout(() => {
-                reject(
-                  new CrablineError(
-                    `Provider "${this.id}" webhook handlers did not settle within ${WHATSAPP_WEBHOOK_CLEANUP_GRACE_MS}ms after cleanup.`,
-                    { kind: "timeout" },
-                  ),
-                );
-              }, WHATSAPP_WEBHOOK_CLEANUP_GRACE_MS);
-            });
       const errors: unknown[] = [];
       const drainResults = await Promise.allSettled([
         ...this.#inFlightSends,
-        Promise.race([settled, webhookDeadline]).finally(() => clearTimeout(webhookTimer)),
+        settleWebhookHandlers(this.id, webhookRequests, WHATSAPP_WEBHOOK_CLEANUP_GRACE_MS),
       ]);
       const webhookResult = drainResults.at(-1);
       if (webhookResult?.status === "rejected") {
@@ -591,9 +494,9 @@ export class WhatsAppProviderAdapter extends LocalMockProviderAdapter implements
     }
 
     const resolvedConfig = resolveWhatsAppAdapterConfig(this.#config, this.#env);
-    const host = this.#webhook?.host ?? DEFAULT_WHATSAPP_WEBHOOK.host;
-    const port = this.#webhook?.port ?? DEFAULT_WHATSAPP_WEBHOOK.port;
-    const webhookPath = this.#webhook?.path ?? DEFAULT_WHATSAPP_WEBHOOK.path;
+    const host = this.#webhook?.host ?? DEFAULT_WEBHOOKS.whatsapp.host;
+    const port = this.#webhook?.port ?? DEFAULT_WEBHOOKS.whatsapp.port;
+    const webhookPath = this.#webhook?.path ?? DEFAULT_WEBHOOKS.whatsapp.path;
     const starting = (async (): Promise<StartedWebhookServer> => {
       let server: StartedWebhookServer;
       try {
@@ -906,13 +809,6 @@ function hasValidWhatsAppSignature(
   const expected = createHmac("sha256", signingKey).update(rawBody).digest();
   const actual = Buffer.from(signature, "hex");
   return actual.length === expected.length && timingSafeEqual(actual, expected);
-}
-
-function isAddressInChannel(threadId: string, channelId?: string): boolean {
-  if (!channelId) {
-    return true;
-  }
-  return threadId === channelId || threadId.startsWith(`${channelId}:`);
 }
 
 function isOutboundRecord(event: RecordedInboundEnvelope): boolean {

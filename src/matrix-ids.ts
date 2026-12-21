@@ -11,7 +11,7 @@ function isMatrixIpv4Address(value: string): boolean {
   );
 }
 
-export function isMatrixServerName(value: string): boolean {
+function isMatrixServerName(value: string): boolean {
   const ipv6 = /^\[([^\]]+)\](?::(\d{1,5}))?$/u.exec(value);
   if (ipv6) {
     return isIP(ipv6[1]!) === 6;

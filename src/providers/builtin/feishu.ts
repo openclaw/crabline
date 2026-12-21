@@ -1,8 +1,7 @@
 import { createDecipheriv, createHash, timingSafeEqual } from "node:crypto";
-import path from "node:path";
 import { CrablineError } from "../../core/errors.js";
 import type { ProviderConfig } from "../../config/schema.js";
-import { LocalMockProviderAdapter } from "../local-mock.js";
+import { LocalMockProviderAdapter, localWebhookOptions } from "../local-mock.js";
 import type { ProviderAdapter } from "../types.js";
 import {
   FEISHU_CHAT_ID_RULE,
@@ -244,15 +243,10 @@ export class FeishuProviderAdapter extends LocalMockProviderAdapter implements P
             status: 200,
           });
         },
-        defaultWebhook: { host: "127.0.0.1", path: "/feishu/webhook", port: 8795 },
+        ...localWebhookOptions("feishu", id, config),
         endpointLabel: "webhook endpoint",
         handleWebhookPayload: (payload) => handleFeishuWebhookPayload(decodePayload(payload)),
         normalizeWebhookPayload: (payload) => normalizeFeishuWebhookPayload(decodePayload(payload)),
-        platform: "feishu",
-        publicUrl: config.feishu?.webhook.publicUrl,
-        recorderPath: config.feishu?.recorder.path
-          ? path.resolve(config.feishu.recorder.path)
-          : undefined,
         settleWebhookRequest({ accepted, payload, rawBody }) {
           const encryptedEnvelope = readFeishuSettledEnvelope(payload, rawBody);
           const decodedPayload = decodePayload(encryptedEnvelope);
@@ -267,7 +261,6 @@ export class FeishuProviderAdapter extends LocalMockProviderAdapter implements P
             rejectFeishuCallback(replayState, decodedPayload, encryptedEnvelope);
           }
         },
-        webhook: config.feishu?.webhook,
       },
     });
   }

@@ -5,9 +5,9 @@ type JwtHeader = {
   kid: string;
 };
 
-export type JwtClaims = Record<string, unknown>;
+type JwtClaims = Record<string, unknown>;
 
-export type RemoteJwtKeySet<T> = {
+type RemoteJwtKeySet<T> = {
   expiresAt: number;
   values: readonly T[];
 };

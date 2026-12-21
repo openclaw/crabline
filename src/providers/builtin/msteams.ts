@@ -1,8 +1,7 @@
 import { createPublicKey, type JsonWebKey } from "node:crypto";
-import path from "node:path";
 import { CrablineError } from "../../core/errors.js";
 import type { ProviderConfig } from "../../config/schema.js";
-import { LocalMockProviderAdapter } from "../local-mock.js";
+import { LocalMockProviderAdapter, localWebhookOptions } from "../local-mock.js";
 import type { ProviderAdapter } from "../types.js";
 import {
   createCachedJwtKeyResolver,
@@ -181,16 +180,10 @@ export class MsTeamsProviderAdapter extends LocalMockProviderAdapter implements 
       id,
       options: {
         ...(authenticateWebhookRequest ? { authenticateWebhookRequest } : {}),
-        defaultWebhook: { host: "127.0.0.1", path: "/msteams/webhook", port: 8791 },
+        ...localWebhookOptions("msteams", id, config),
         endpointLabel: "webhook endpoint",
         handleWebhookPayload: handleMsTeamsWebhookPayload,
         normalizeWebhookPayload: normalizeMsTeamsWebhookPayload,
-        platform: "msteams",
-        publicUrl: config.msteams?.webhook.publicUrl,
-        recorderPath: config.msteams?.recorder.path
-          ? path.resolve(config.msteams.recorder.path)
-          : undefined,
-        webhook: config.msteams?.webhook,
       },
     });
   }
