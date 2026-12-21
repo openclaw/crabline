@@ -1251,7 +1251,7 @@ export type WindowsDirectorySecuritySnapshot = {
   securityDescriptor: string;
 };
 
-const runWindowsAclCommand: WindowsAclRunner = async (command, args, options) => {
+export const runWindowsAclCommand: WindowsAclRunner = async (command, args, options) => {
   const result = await execFileAsync(command, args, { ...options, encoding: "utf8" });
   return result.stdout;
 };
@@ -1264,31 +1264,39 @@ export function resolveWindowsPowerShellPath(systemRoot: string | null | undefin
   return path.win32.join(normalizedRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 }
 
+export function runWindowsAclScript(
+  script: string,
+  target: "directory" | "file",
+  targetPath: string,
+  run: WindowsAclRunner,
+  systemRoot: string | null | undefined,
+): Promise<string> {
+  const pathKey =
+    target === "file" ? "CRABLINE_PRIVATE_FILE_PATH" : "CRABLINE_PRIVATE_DIRECTORY_PATH";
+  return run(
+    resolveWindowsPowerShellPath(systemRoot),
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+    {
+      env: { ...process.env, [pathKey]: path.resolve(targetPath) },
+      killSignal: "SIGKILL",
+      timeout: WINDOWS_ACL_COMMAND_TIMEOUT_MS,
+      windowsHide: true,
+    },
+  );
+}
+
 export async function applyOwnerOnlyWindowsDirectoryAcl(
   directoryPath: string,
   run: WindowsAclRunner = runWindowsAclCommand,
   systemRoot: string | null | undefined = process.env.SystemRoot,
 ): Promise<void> {
   try {
-    const powershellPath = resolveWindowsPowerShellPath(systemRoot);
-    await run(
-      powershellPath,
-      [
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        WINDOWS_OWNER_ONLY_DIRECTORY_ACL_SCRIPT,
-      ],
-      {
-        env: {
-          ...process.env,
-          CRABLINE_PRIVATE_DIRECTORY_PATH: path.resolve(directoryPath),
-        },
-        killSignal: "SIGKILL",
-        timeout: WINDOWS_ACL_COMMAND_TIMEOUT_MS,
-        windowsHide: true,
-      },
+    await runWindowsAclScript(
+      WINDOWS_OWNER_ONLY_DIRECTORY_ACL_SCRIPT,
+      "directory",
+      directoryPath,
+      run,
+      systemRoot,
     );
   } catch (error) {
     throw new Error(
@@ -1303,25 +1311,12 @@ export async function createOwnerOnlyWindowsDirectoryAncestry(
   run: WindowsAclRunner = runWindowsAclCommand,
   systemRoot: string | null | undefined = process.env.SystemRoot,
 ): Promise<string | undefined> {
-  const powershellPath = resolveWindowsPowerShellPath(systemRoot);
-  const output = await run(
-    powershellPath,
-    [
-      "-NoLogo",
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      WINDOWS_CREATE_OWNER_ONLY_DIRECTORY_SCRIPT,
-    ],
-    {
-      env: {
-        ...process.env,
-        CRABLINE_PRIVATE_DIRECTORY_PATH: path.resolve(directoryPath),
-      },
-      killSignal: "SIGKILL",
-      timeout: WINDOWS_ACL_COMMAND_TIMEOUT_MS,
-      windowsHide: true,
-    },
+  const output = await runWindowsAclScript(
+    WINDOWS_CREATE_OWNER_ONLY_DIRECTORY_SCRIPT,
+    "directory",
+    directoryPath,
+    run,
+    systemRoot,
   );
   const firstCreatedDirectory = output.trim();
   return firstCreatedDirectory.length > 0 ? firstCreatedDirectory : undefined;
@@ -1342,47 +1337,37 @@ export async function createOwnerOnlyWindowsDirectory(
   }
 }
 
+function parseWindowsDirectorySnapshot(
+  output: string,
+  kind: "directory" | "directory namespace",
+): WindowsDirectorySecuritySnapshot {
+  const [identity, pathIdentity, securityDescriptor, ...extraLines] = output.trim().split(/\r?\n/u);
+  if (
+    !identity ||
+    !/^\d+:[0-9A-F]{32}$/u.test(identity) ||
+    pathIdentity !== identity ||
+    !securityDescriptor ||
+    extraLines.length > 0
+  ) {
+    throw new Error(`Windows ${kind} security snapshot was invalid.`);
+  }
+  return { identity, pathIdentity, securityDescriptor };
+}
+
 export async function readWindowsDirectorySecuritySnapshot(
   directoryPath: string,
   run: WindowsAclRunner = runWindowsAclCommand,
   systemRoot: string | null | undefined = process.env.SystemRoot,
 ): Promise<WindowsDirectorySecuritySnapshot> {
   try {
-    const powershellPath = resolveWindowsPowerShellPath(systemRoot);
-    const output = await run(
-      powershellPath,
-      [
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        WINDOWS_DIRECTORY_SECURITY_DESCRIPTOR_SCRIPT,
-      ],
-      {
-        env: {
-          ...process.env,
-          CRABLINE_PRIVATE_DIRECTORY_PATH: path.resolve(directoryPath),
-        },
-        killSignal: "SIGKILL",
-        timeout: WINDOWS_ACL_COMMAND_TIMEOUT_MS,
-        windowsHide: true,
-      },
+    const output = await runWindowsAclScript(
+      WINDOWS_DIRECTORY_SECURITY_DESCRIPTOR_SCRIPT,
+      "directory",
+      directoryPath,
+      run,
+      systemRoot,
     );
-    const [identity, pathIdentity, securityDescriptor, ...extraLines] = output
-      .trim()
-      .split(/\r?\n/u);
-    if (
-      !identity ||
-      !/^\d+:[0-9A-F]{32}$/u.test(identity) ||
-      !pathIdentity ||
-      !/^\d+:[0-9A-F]{32}$/u.test(pathIdentity) ||
-      pathIdentity !== identity ||
-      !securityDescriptor ||
-      extraLines.length > 0
-    ) {
-      throw new Error("Windows directory security snapshot was invalid.");
-    }
-    return { identity, pathIdentity, securityDescriptor };
+    return parseWindowsDirectorySnapshot(output, "directory");
   } catch (error) {
     throw new Error(
       "Could not read the Windows directory security descriptor through a stable no-follow handle; Windows PowerShell ACL support is required.",
@@ -1397,41 +1382,14 @@ export async function readWindowsDirectoryNamespaceSecuritySnapshot(
   systemRoot: string | null | undefined = process.env.SystemRoot,
 ): Promise<WindowsDirectorySecuritySnapshot> {
   try {
-    const powershellPath = resolveWindowsPowerShellPath(systemRoot);
-    const output = await run(
-      powershellPath,
-      [
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        WINDOWS_DIRECTORY_NAMESPACE_SECURITY_DESCRIPTOR_SCRIPT,
-      ],
-      {
-        env: {
-          ...process.env,
-          CRABLINE_PRIVATE_DIRECTORY_PATH: path.resolve(directoryPath),
-        },
-        killSignal: "SIGKILL",
-        timeout: WINDOWS_ACL_COMMAND_TIMEOUT_MS,
-        windowsHide: true,
-      },
+    const output = await runWindowsAclScript(
+      WINDOWS_DIRECTORY_NAMESPACE_SECURITY_DESCRIPTOR_SCRIPT,
+      "directory",
+      directoryPath,
+      run,
+      systemRoot,
     );
-    const [identity, pathIdentity, securityDescriptor, ...extraLines] = output
-      .trim()
-      .split(/\r?\n/u);
-    if (
-      !identity ||
-      !/^\d+:[0-9A-F]{32}$/u.test(identity) ||
-      !pathIdentity ||
-      !/^\d+:[0-9A-F]{32}$/u.test(pathIdentity) ||
-      pathIdentity !== identity ||
-      !securityDescriptor ||
-      extraLines.length > 0
-    ) {
-      throw new Error("Windows directory namespace security snapshot was invalid.");
-    }
-    return { identity, pathIdentity, securityDescriptor };
+    return parseWindowsDirectorySnapshot(output, "directory namespace");
   } catch (error) {
     throw new Error(
       "Could not validate the Windows directory namespace through stable no-follow handles; Windows PowerShell ACL support is required.",

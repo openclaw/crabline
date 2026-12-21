@@ -1,11 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import fsSync, { readFileSync } from "node:fs";
+import fsSync from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { isCrablineServerChannel, type CrablineServerChannel } from "../servers/index.js";
-import { resolveWindowsPowerShellPath, securePrivateDirectory } from "./private-file.js";
+import {
+  darwinProcessIdentityEnvironment,
+  isProcessAlive,
+  isValidProcessId,
+  processIdentityFromDarwin,
+  readNativeProcessIdentity,
+  readPreciseDarwinIdentity,
+} from "../platform/process-identity.js";
+import { securePrivateDirectory } from "./private-file.js";
 import { OPENCLAW_CRABLINE_MANIFEST_PATH } from "./shared.js";
 
 type ProviderReadinessLockOwner = {
@@ -92,7 +100,6 @@ const RELEASE_CLAIM_SUFFIX = ".release";
 const LOCK_LEASE_MS = 10 * 60 * 1000;
 const RELEASE_ATTEMPTS = 3;
 const RELEASE_RETRY_DELAY_MS = 10;
-const MAX_PROCESS_ID = 2_147_483_647;
 const CURRENT_PROCESS_STARTED_AT_MS = processStartedAtMsFromTimeOrigin(performance.timeOrigin);
 
 export function processStartedAtMsFromTimeOrigin(timeOrigin: number): number {
@@ -317,10 +324,6 @@ function isPositiveSafeInteger(value: unknown): value is number {
   return Number.isSafeInteger(value) && Number(value) > 0;
 }
 
-function isValidProcessId(value: unknown): value is number {
-  return isPositiveSafeInteger(value) && Number(value) <= MAX_PROCESS_ID;
-}
-
 const LOCK_TOKEN_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 
 function parseLockOwner(contents: string): ProviderReadinessLockOwner {
@@ -415,93 +418,7 @@ async function readLockRecord(lockDirectory: string): Promise<LockRecordReadResu
   }
 }
 
-export const isProcessAlive: IsProcessAlive = (pid) => {
-  if (!isValidProcessId(pid)) {
-    return false;
-  }
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-};
-
-export function processIdentityFromLinuxStat(value: string, bootId: string): string | null {
-  const normalizedBootId = bootId.trim();
-  if (!/^[0-9a-f-]{16,64}$/iu.test(normalizedBootId)) {
-    return null;
-  }
-  const commandEnd = value.lastIndexOf(") ");
-  if (commandEnd < 0) {
-    return null;
-  }
-  const fields = value
-    .slice(commandEnd + 2)
-    .trim()
-    .split(/\s+/u);
-  const startTicks = fields[19];
-  if (!startTicks || !/^\d+$/u.test(startTicks)) {
-    return null;
-  }
-  return `linux:${normalizedBootId}:${startTicks}`;
-}
-
-export function processIdentityFromDarwin(
-  processStartedAt: string,
-  bootTime: string,
-): string | null {
-  const bootMatch = /\bsec = (\d+), usec = (\d+)\b/u.exec(bootTime);
-  const launchMatch =
-    /^Launch Time:\s*(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})\.(\d{3,6}) ([+-])(\d{2})(\d{2})$/mu.exec(
-      processStartedAt,
-    );
-  if (bootMatch && launchMatch) {
-    const [, year, month, day, hour, minute, second, fraction, sign, offsetHour, offsetMinute] =
-      launchMatch as RegExpExecArray &
-        [string, string, string, string, string, string, string, string, string, string, string];
-    const offsetMs =
-      (Number(offsetHour) * 60 + Number(offsetMinute)) * 60_000 * (sign === "+" ? 1 : -1);
-    const fractionMicros = Number(fraction.padEnd(6, "0"));
-    const utcMilliseconds =
-      Date.UTC(
-        Number(year),
-        Number(month) - 1,
-        Number(day),
-        Number(hour),
-        Number(minute),
-        Number(second),
-        Math.floor(fractionMicros / 1_000),
-      ) - offsetMs;
-    if (Number.isSafeInteger(utcMilliseconds) && utcMilliseconds > 0) {
-      const startedAtMicros = BigInt(utcMilliseconds) * 1_000n + BigInt(fractionMicros % 1_000);
-      return `darwin:${bootMatch[1]}.${bootMatch[2]}:us:${startedAtMicros}`;
-    }
-  }
-  const normalizedStartedAt = processStartedAt.trim().replace(/\s+/gu, " ");
-  if (!bootMatch || normalizedStartedAt.length === 0 || normalizedStartedAt.length > 64) {
-    return null;
-  }
-  return `darwin:${bootMatch[1]}.${bootMatch[2]}:${normalizedStartedAt}`;
-}
-
-export function darwinProcessIdentityEnvironment(
-  environment: NodeJS.ProcessEnv,
-): NodeJS.ProcessEnv {
-  return { ...environment, LC_ALL: "C", TZ: "UTC" };
-}
-
 const getProcessIdentity: GetProcessIdentity = (pid) => {
-  if (process.platform === "linux") {
-    try {
-      return processIdentityFromLinuxStat(
-        readFileSync(`/proc/${pid}/stat`, "utf8"),
-        readFileSync("/proc/sys/kernel/random/boot_id", "utf8"),
-      );
-    } catch {
-      return null;
-    }
-  }
   if (process.platform === "darwin") {
     const options = {
       encoding: "utf8" as const,
@@ -518,46 +435,7 @@ const getProcessIdentity: GetProcessIdentity = (pid) => {
       ? processIdentityFromDarwin(startedAt.stdout, bootTime.stdout)
       : null;
   }
-  if (process.platform !== "win32") {
-    return null;
-  }
-  let powershellPath: string;
-  try {
-    powershellPath = resolveWindowsPowerShellPath(process.env.SystemRoot);
-  } catch {
-    return null;
-  }
-  const result = spawnSync(
-    powershellPath,
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().Ticks.ToString()`,
-    ],
-    { encoding: "utf8", timeout: 1_000, windowsHide: true },
-  );
-  const ticks = result.status === 0 ? result.stdout.trim() : "";
-  return /^\d+$/u.test(ticks) ? `windows:${ticks}` : null;
-};
-
-const getProcessIdentityV2: GetProcessIdentity = (pid) => {
-  if (process.platform !== "darwin") {
-    return null;
-  }
-  const options = {
-    encoding: "utf8" as const,
-    env: darwinProcessIdentityEnvironment(process.env),
-    maxBuffer: 512 * 1024,
-    timeout: 3_000,
-  };
-  const bootTime = spawnSync("/usr/sbin/sysctl", ["-n", "kern.boottime"], options);
-  const processDetails = spawnSync("/usr/bin/vmmap", ["-summary", String(pid)], options);
-  if (bootTime.status !== 0 || processDetails.status !== 0) {
-    return null;
-  }
-  const identity = processIdentityFromDarwin(processDetails.stdout, bootTime.stdout);
-  return identity?.includes(":us:") ? identity : null;
+  return readNativeProcessIdentity(pid);
 };
 
 let cachedCurrentProcessIdentity: string | null = null;
@@ -568,7 +446,7 @@ function getCachedCurrentProcessIdentity(): string | null {
 }
 
 function getCachedCurrentProcessIdentityV2(): string | null {
-  return (cachedCurrentProcessIdentityV2 ??= getProcessIdentityV2(process.pid));
+  return (cachedCurrentProcessIdentityV2 ??= readPreciseDarwinIdentity(process.pid));
 }
 
 function hasExactProcessIdentity(
@@ -1183,7 +1061,7 @@ export async function acquireOpenClawCrablineProviderReadinessLock(
   const getRuntimeProcessIdentityV2 =
     dependencies.getProcessIdentityV2 ??
     ((pid) =>
-      pid === process.pid ? getCachedCurrentProcessIdentityV2() : getProcessIdentityV2(pid));
+      pid === process.pid ? getCachedCurrentProcessIdentityV2() : readPreciseDarwinIdentity(pid));
   const runtime: ProviderReadinessLockRuntime = {
     currentPid,
     currentProcessIdentity:

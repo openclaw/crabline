@@ -4,7 +4,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
-  applyOwnerOnlyWindowsDirectoryAcl,
   createOwnerOnlyWindowsDirectoryAncestry,
   createOwnerOnlyWindowsFile,
   publishPrivateFileAtomically,
@@ -14,8 +13,11 @@ import {
   verifyOwnerOnlyWindowsFileAcl,
   verifySafeWindowsDirectoryEntryParent,
   verifySafeWindowsDirectoryMutationBoundary,
-  type WindowsAclRunner,
 } from "../src/openclaw/private-file.js";
+import {
+  applyOwnerOnlyWindowsDirectoryAcl,
+  type WindowsAclRunner,
+} from "../src/platform/windows-acl.js";
 import { createTempDir, disposeTempDir } from "./test-helpers.js";
 
 const currentEffectiveUserId = process.geteuid?.();

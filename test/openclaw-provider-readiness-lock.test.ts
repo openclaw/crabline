@@ -3,13 +3,16 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   acquireOpenClawCrablineProviderReadinessLock,
-  darwinProcessIdentityEnvironment,
-  isProcessAlive,
-  processIdentityFromDarwin,
-  processIdentityFromLinuxStat,
   processStartedAtMsFromTimeOrigin,
   releaseOpenClawCrablineProviderReadinessLock,
 } from "../src/openclaw/provider-readiness-lock.js";
+import {
+  darwinProcessIdentityEnvironment,
+  isProcessAlive,
+  preciseDarwinIdentity,
+  processIdentityFromDarwin,
+  processIdentityFromLinuxStat,
+} from "../src/platform/process-identity.js";
 import { OPENCLAW_CRABLINE_MANIFEST_PATH } from "../src/openclaw/shared.js";
 import { createTempDir, disposeTempDir } from "./test-helpers.js";
 
@@ -60,6 +63,15 @@ describe("OpenClaw provider readiness lock cleanup", () => {
         "{ sec = 1783864000, usec = 123456 } Sun Jul 12 15:46:40 2026",
       ),
     ).toBe("darwin:1783864000.123456:us:1783945651230000");
+  });
+
+  it("distinguishes native microsecond timestamps from coarse Darwin lock records", () => {
+    const boot = "{ sec = 1783864000, usec = 123456 }";
+    expect(preciseDarwinIdentity("Launch Time: 2026-07-13 05:27:31.230001 -0700", boot)).toBe(
+      "darwin:1783864000.123456:us:1783945651230001",
+    );
+    expect(preciseDarwinIdentity("Mon Jul 13 12:27:31 2026", boot)).toBeNull();
+    expect(preciseDarwinIdentity("Launch Time: 2026-07-13 12:27:31.230 +0000", "")).toBeNull();
   });
 
   it("preserves sub-second process start identity from the runtime time origin", () => {
