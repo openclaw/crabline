@@ -1,16 +1,14 @@
 import path from "node:path";
 import { CrablineError, ensureErrorMessage } from "../core/errors.js";
 import type { ProviderConfig, ProviderPlatform } from "../config/schema.js";
+import { DEFAULT_WEBHOOKS } from "../config/webhooks.js";
 import { isJsonMediaType } from "../servers/http.js";
 import {
   appendRecordedInbound,
   appendRecordedInboundBatch,
-  cloneRecordedInboundCursor,
-  createRecordedInboundCursor,
-  waitForRecordedInbound,
   watchRecordedInbound,
-  type RecordedInboundCursor,
 } from "./recorder.js";
+import { WaitCursors } from "./wait-cursors.js";
 import type {
   InboundEnvelope,
   NormalizedTarget,
@@ -33,7 +31,7 @@ export type LocalMockWebhookConfig = {
   publicUrl?: string | undefined;
 };
 
-export type LocalMockAdapterOptions = {
+type LocalMockAdapterOptions = {
   authenticateWebhookRequest?: (
     request: Request,
     rawBody: string,
@@ -57,7 +55,6 @@ export type LocalMockAdapterOptions = {
   preflightWebhookRequest?: (
     request: Request,
   ) => Promise<Response | undefined> | Response | undefined;
-  publicUrl?: string | undefined;
   recorderPath?: string | undefined;
   settleWebhookRequest?: (params: { accepted: boolean; payload: unknown; rawBody: string }) => void;
   webhook?: LocalMockWebhookConfig | undefined;
@@ -65,40 +62,7 @@ export type LocalMockAdapterOptions = {
   webhookMethods?: readonly string[] | undefined;
 };
 
-const MAX_WAIT_CURSORS = 64;
 const DEFAULT_WEBHOOK_CLEANUP_GRACE_MS = 250;
-
-type WaitCursorState = {
-  active: number;
-  cursor?: RecordedInboundCursor | undefined;
-};
-
-function cursorHasAdvanced(
-  candidate: RecordedInboundCursor,
-  current: RecordedInboundCursor | undefined,
-): boolean {
-  if (!current) {
-    return true;
-  }
-  if (candidate.readState.generation !== current.readState.generation) {
-    return candidate.readState.generation > current.readState.generation;
-  }
-  if (candidate.readState.offset !== current.readState.offset) {
-    return candidate.readState.offset > current.readState.offset;
-  }
-  return candidate.buffered.length < current.buffered.length;
-}
-
-function pruneInactiveWaitCursors(cursors: Map<string, WaitCursorState>): void {
-  for (const [key, state] of cursors) {
-    if (cursors.size <= MAX_WAIT_CURSORS) {
-      return;
-    }
-    if (state.active === 0) {
-      cursors.delete(key);
-    }
-  }
-}
 
 export type LocalMockTargetCodec = {
   normalize(target: ProviderContext["fixture"]["target"]): NormalizedTarget;
@@ -145,7 +109,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-function isAddressInChannel(threadId: string, channelId?: string): boolean {
+export function isAddressInChannel(threadId: string, channelId?: string): boolean {
   if (!channelId) {
     return true;
   }
@@ -190,6 +154,20 @@ function toRecorderPath(providerId: string, configuredPath?: string): string {
   return configuredPath
     ? path.resolve(configuredPath)
     : resolveGeneratedLocalMockRecorderPath(providerId);
+}
+
+export function localWebhookOptions(
+  platform: keyof typeof DEFAULT_WEBHOOKS,
+  id: string,
+  config: ProviderConfig,
+) {
+  const provider = config[platform];
+  return {
+    defaultWebhook: DEFAULT_WEBHOOKS[platform],
+    platform,
+    recorderPath: toRecorderPath(id, provider?.recorder.path),
+    webhook: provider?.webhook,
+  };
 }
 
 function authorFromPayload(payload: MockWebhookPayload): InboundEnvelope["author"] {
@@ -272,7 +250,7 @@ function reportPostCommitWebhookSettlementFailure(providerId: string, error: unk
   }
 }
 
-async function settleWebhookHandlers(
+export async function settleWebhookHandlers(
   providerId: string,
   handlers: readonly Promise<Response>[],
   graceMs: number,
@@ -313,7 +291,7 @@ export class LocalMockProviderAdapter implements ProviderAdapter {
   readonly #activeSends = new Set<Promise<SendResult>>();
   readonly #activeWebhookHandlers = new Set<Promise<Response>>();
   readonly #cleanupController = new AbortController();
-  readonly #waitCursors = new Map<string, WaitCursorState>();
+  readonly #waitCursors = new WaitCursors("total");
   #cleanupBegun = false;
   #cleanupPromise: Promise<void> | null = null;
   #server: StartedWebhookServer | null = null;
@@ -332,7 +310,7 @@ export class LocalMockProviderAdapter implements ProviderAdapter {
     this.#codec = params.codec;
     this.#config = params.config;
     this.#options = params.options;
-    this.#publicUrl = params.options.publicUrl ?? params.options.webhook?.publicUrl;
+    this.#publicUrl = params.options.webhook?.publicUrl;
     this.#recorderPath = toRecorderPath(params.id, params.options.recorderPath);
     const webhookCleanupGraceMs =
       params.options.webhookCleanupGraceMs ?? DEFAULT_WEBHOOK_CLEANUP_GRACE_MS;
@@ -342,7 +320,6 @@ export class LocalMockProviderAdapter implements ProviderAdapter {
       });
     }
     this.#webhookCleanupGraceMs = webhookCleanupGraceMs;
-    this.#installCleanupFence();
   }
 
   normalizeTarget(target: ProviderContext["fixture"]["target"]): NormalizedTarget {
@@ -446,52 +423,23 @@ export class LocalMockProviderAdapter implements ProviderAdapter {
     const channelId = context.threadId ?? target.threadId ?? target.channelId;
     const excludedIds = new Set(context.excludeIds ?? []);
     const cursorKey = JSON.stringify([context.nonce, context.since, channelId, expectedAuthor]);
-    const cursorState = this.#waitCursors.get(cursorKey) ?? { active: 0 };
-    const cursor = cursorState.cursor
-      ? cloneRecordedInboundCursor(cursorState.cursor)
-      : createRecordedInboundCursor();
-    cursorState.active++;
-    this.#waitCursors.delete(cursorKey);
-    this.#waitCursors.set(cursorKey, cursorState);
-    pruneInactiveWaitCursors(this.#waitCursors);
-
-    try {
-      const event = await waitForRecordedInbound({
-        cursor,
-        filePath: this.#recorderPath,
-        matches: (candidate) =>
-          candidate.provider === this.id &&
-          !excludedIds.has(candidate.id) &&
-          (expectedAuthor === "any" || candidate.author === expectedAuthor) &&
-          (this.#options.matchesThread ?? isAddressInChannel)(
-            candidate.threadId,
-            channelId,
-            target,
-            candidate.raw,
-          ),
-        recordedDirection: "inbound",
-        since: context.since,
-        signal,
-        timeoutMs: context.timeoutMs,
-      });
-      if (
-        this.#waitCursors.get(cursorKey) === cursorState &&
-        cursorHasAdvanced(cursor, cursorState.cursor)
-      ) {
-        cursorState.cursor = cursor;
-      }
-      return event;
-    } finally {
-      cursorState.active--;
-      if (
-        cursorState.active === 0 &&
-        !cursorState.cursor &&
-        this.#waitCursors.get(cursorKey) === cursorState
-      ) {
-        this.#waitCursors.delete(cursorKey);
-      }
-      pruneInactiveWaitCursors(this.#waitCursors);
-    }
+    return this.#waitCursors.wait(cursorKey, {
+      filePath: this.#recorderPath,
+      matches: (candidate) =>
+        candidate.provider === this.id &&
+        !excludedIds.has(candidate.id) &&
+        (expectedAuthor === "any" || candidate.author === expectedAuthor) &&
+        (this.#options.matchesThread ?? isAddressInChannel)(
+          candidate.threadId,
+          channelId,
+          target,
+          candidate.raw,
+        ),
+      recordedDirection: "inbound",
+      since: context.since,
+      signal,
+      timeoutMs: context.timeoutMs,
+    });
   }
 
   async *watch(context: WatchContext): AsyncIterable<InboundEnvelope> {
@@ -528,14 +476,8 @@ export class LocalMockProviderAdapter implements ProviderAdapter {
     void this.#serverClosing.catch(() => undefined);
   }
 
-  #installCleanupFence(): void {
-    const adapter = this as ProviderAdapter;
-    if (adapter.beginCleanup) {
-      return;
-    }
-    Object.defineProperty(adapter, "beginCleanup", {
-      value: () => this.#beginCleanup(),
-    });
+  beginCleanup(): void {
+    this.#beginCleanup();
   }
 
   async cleanup(): Promise<void> {

@@ -1,8 +1,7 @@
 import { createPublicKey, type KeyObject, X509Certificate } from "node:crypto";
-import path from "node:path";
 import { CrablineError } from "../../core/errors.js";
 import type { ProviderConfig } from "../../config/schema.js";
-import { LocalMockProviderAdapter } from "../local-mock.js";
+import { LocalMockProviderAdapter, localWebhookOptions } from "../local-mock.js";
 import type { ProviderAdapter } from "../types.js";
 import {
   createCachedJwtKeyResolver,
@@ -250,17 +249,11 @@ export class GoogleChatProviderAdapter extends LocalMockProviderAdapter implemen
       options: {
         ...(authenticateWebhookRequest ? { authenticateWebhookRequest } : {}),
         createWebhookSuccessResponse: () => new Response(null, { status: 200 }),
-        defaultWebhook: { host: "127.0.0.1", path: "/googlechat/webhook", port: 8792 },
+        ...localWebhookOptions("googlechat", id, config),
         endpointLabel: "webhook endpoint",
         handleWebhookPayload: handleGoogleChatWebhookPayload,
         matchesThread: matchesGoogleChatThread,
         normalizeWebhookPayload: normalizeGoogleChatWebhookPayload,
-        platform: "googlechat",
-        publicUrl: config.googlechat?.webhook.publicUrl,
-        recorderPath: config.googlechat?.recorder.path
-          ? path.resolve(config.googlechat.recorder.path)
-          : undefined,
-        webhook: config.googlechat?.webhook,
         webhookMethods: ["POST"],
       },
     });
@@ -339,7 +332,7 @@ export function normalizeGoogleChatWebhookPayload(payload: unknown) {
   };
 }
 
-export function handleGoogleChatWebhookPayload(payload: unknown): Response | undefined {
+function handleGoogleChatWebhookPayload(payload: unknown): Response | undefined {
   let event: unknown;
   try {
     event = unwrapGoogleChatPubsubPayload(payload);

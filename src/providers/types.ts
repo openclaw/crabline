@@ -67,7 +67,6 @@ export type WaitContext = ProviderContext & {
 };
 
 export type WatchContext = ProviderContext & {
-  signal?: AbortSignal | undefined;
   since?: string;
 };
 
@@ -98,13 +97,7 @@ export type LoopbackMessage = {
     edited: boolean;
     editedAt?: Date;
   };
-  raw: {
-    author: "assistant" | "user";
-    id: string;
-    text: string;
-    threadId: string;
-    timestamp: string;
-  };
+  raw: LoopbackRawMessage;
   text: string;
   threadId: string;
 };

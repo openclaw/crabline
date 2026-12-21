@@ -76,7 +76,7 @@ vi.mock("../src/providers/builtin/telegram.js", async (importOriginal) => {
         return await super.probe(context);
       }
 
-      beginCleanup(): void {
+      override beginCleanup(): void {
         telegramLifecycle.onBeginCleanup?.();
       }
     },
@@ -184,7 +184,6 @@ describe("lazy provider lifecycle", () => {
       waitForInbound,
     };
     const provider = new LazyProviderAdapter({
-      adapterName: "test",
       factory: async () => {
         await factoryBlocked;
         return concrete;
@@ -192,7 +191,6 @@ describe("lazy provider lifecycle", () => {
       id: "test",
       normalizeTarget: concrete.normalizeTarget.bind(concrete),
       platform: "loopback",
-      status: "ready",
       supports: ["roundtrip"],
     });
     const controller = new AbortController();
@@ -269,12 +267,10 @@ describe("lazy provider lifecycle", () => {
       },
     };
     const provider = new LazyProviderAdapter({
-      adapterName: "test",
       factory: async () => concrete,
       id: "test",
       normalizeTarget: concrete.normalizeTarget.bind(concrete),
       platform: "loopback",
-      status: "ready",
       supports: ["roundtrip"],
     });
     const controller = new AbortController();
@@ -498,12 +494,10 @@ describe("lazy provider lifecycle", () => {
       cleanup,
     };
     const provider = new LazyProviderAdapter({
-      adapterName: "test",
       factory: async () => concrete,
       id: "test",
       normalizeTarget: concrete.normalizeTarget.bind(concrete),
       platform: "loopback",
-      status: "ready",
       supports: ["probe"],
     });
     const { context } = createTelegramManifest("/tmp/unused.jsonl");
@@ -546,12 +540,10 @@ describe("lazy provider lifecycle", () => {
       },
     };
     const provider = new LazyProviderAdapter({
-      adapterName: "test",
       factory: async () => concrete,
       id: "test",
       normalizeTarget: concrete.normalizeTarget.bind(concrete),
       platform: "loopback",
-      status: "ready",
       supports: ["probe", "send"],
     });
     const { context } = createTelegramManifest("/tmp/unused.jsonl");
@@ -599,12 +591,10 @@ describe("lazy provider lifecycle", () => {
       },
     };
     const provider = new LazyProviderAdapter({
-      adapterName: "test",
       factory: async () => concrete,
       id: "test",
       normalizeTarget: concrete.normalizeTarget.bind(concrete),
       platform: "loopback",
-      status: "ready",
       supports: ["send"],
     });
     const { context } = createTelegramManifest("/tmp/unused.jsonl");
@@ -801,14 +791,12 @@ describe("lazy provider lifecycle", () => {
   it("does not materialize a lazy provider for a pre-aborted watch", async () => {
     const factory = vi.fn<() => Promise<ProviderAdapter>>();
     const provider = new LazyProviderAdapter({
-      adapterName: "test",
       factory,
       id: "test",
       normalizeTarget(target) {
         return { id: target.id, metadata: target.metadata };
       },
       platform: "loopback",
-      status: "ready",
       supports: ["agent"],
     });
     const { context } = createTelegramManifest("/tmp/unused.jsonl");
@@ -945,12 +933,10 @@ describe("lazy provider lifecycle", () => {
       },
     };
     const provider = new LazyProviderAdapter({
-      adapterName: "test",
       factory: async () => concrete,
       id: "test",
       normalizeTarget: concrete.normalizeTarget.bind(concrete),
       platform: "loopback",
-      status: "ready",
       supports: ["agent"],
     });
     const { context } = createTelegramManifest("/tmp/unused.jsonl");
@@ -1003,7 +989,6 @@ describe("lazy provider lifecycle", () => {
       },
     };
     const provider = new LazyProviderAdapter({
-      adapterName: "test",
       factory: async () => {
         await factoryBlocked;
         return concrete;
@@ -1011,7 +996,6 @@ describe("lazy provider lifecycle", () => {
       id: "test",
       normalizeTarget: concrete.normalizeTarget.bind(concrete),
       platform: "loopback",
-      status: "ready",
       supports: ["agent"],
     });
     const { context } = createTelegramManifest("/tmp/unused.jsonl");
@@ -1084,12 +1068,10 @@ describe("lazy provider lifecycle", () => {
       cleanup,
     };
     const provider = new LazyProviderAdapter({
-      adapterName: "test",
       factory: async () => concrete,
       id: "test",
       normalizeTarget: concrete.normalizeTarget.bind(concrete),
       platform: "loopback",
-      status: "ready",
       supports: ["agent"],
     });
     const { context } = createTelegramManifest("/tmp/unused.jsonl");
@@ -1148,12 +1130,10 @@ describe("lazy provider lifecycle", () => {
       },
     };
     const provider = new LazyProviderAdapter({
-      adapterName: "test",
       factory: async () => concrete,
       id: "test",
       normalizeTarget: concrete.normalizeTarget.bind(concrete),
       platform: "loopback",
-      status: "ready",
       supports: ["agent"],
     });
     for await (const value of provider.watch(context)) {
@@ -1207,12 +1187,10 @@ describe("lazy provider lifecycle", () => {
       },
     };
     const provider = new LazyProviderAdapter({
-      adapterName: "test",
       factory: async () => concrete,
       id: "test",
       normalizeTarget: concrete.normalizeTarget.bind(concrete),
       platform: "loopback",
-      status: "ready",
       supports: ["agent"],
     });
 
@@ -1231,7 +1209,6 @@ describe("lazy provider lifecycle", () => {
   it("preserves lazy factory errors", async () => {
     const factoryError = new Error("constructor rejected provider configuration");
     const provider = new LazyProviderAdapter({
-      adapterName: "test",
       factory: async () => {
         throw factoryError;
       },
@@ -1240,7 +1217,6 @@ describe("lazy provider lifecycle", () => {
         return { id: target.id, metadata: target.metadata };
       },
       platform: "loopback",
-      status: "ready",
       supports: ["probe"],
     });
     const { context } = createTelegramManifest("/tmp/unused.jsonl");

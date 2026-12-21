@@ -281,7 +281,7 @@ describe("local mock provider", () => {
     providers.push(provider);
     const probe = provider.probe(createContext(config));
     await vi.waitFor(() => expect(webhookMocks.startWebhookServer).toHaveBeenCalledTimes(1));
-    (provider as ProviderAdapter).beginCleanup?.();
+    provider.beginCleanup();
     const cleanup = provider.cleanup();
 
     resolveStart?.({
@@ -296,47 +296,18 @@ describe("local mock provider", () => {
     expect(webhookMocks.startWebhookServer).toHaveBeenCalledTimes(1);
   });
 
-  it("falls back to the webhook public URL and gives the top-level option precedence", async () => {
+  it("reports the configured public webhook URL during a provider probe", async () => {
     const config = createConfig();
-    const context = createContext(config);
-    const createProvider = (publicUrl?: string) =>
-      new LocalMockProviderAdapter({
-        codec: createGenericLocalMockTargetCodec("slack"),
-        config,
-        id: "provider-a",
-        options: {
-          defaultWebhook: {
-            host: "127.0.0.1",
-            path: "/slack/events",
-            port: 0,
-          },
-          endpointLabel: "webhook endpoint",
-          platform: "slack",
-          publicUrl,
-          webhook: {
-            host: "127.0.0.1",
-            path: "/slack/events",
-            port: 0,
-            publicUrl: "https://webhook.example.test/slack/events",
-          },
-        },
-      });
-
-    const fallbackProvider = createProvider();
-    providers.push(fallbackProvider);
-    await expect(fallbackProvider.probe(context)).resolves.toMatchObject({
-      details: expect.arrayContaining(["public webhook https://webhook.example.test/slack/events"]),
-    });
-
-    const preferredProvider = createProvider("https://top-level.example.test/slack/events");
-    providers.push(preferredProvider);
-    const preferredProbe = await preferredProvider.probe(context);
-    expect(preferredProbe.details).toContain(
-      "public webhook https://top-level.example.test/slack/events",
-    );
-    expect(preferredProbe.details).not.toContain(
-      "public webhook https://webhook.example.test/slack/events",
-    );
+    const publicUrl = "https://webhook.example.test/slack/events";
+    config.slack = {
+      recorder: {},
+      signingSecret: "test-only",
+      webhook: { host: "127.0.0.1", path: "/slack/events", port: 0, publicUrl },
+    };
+    const provider = new SlackProviderAdapter("provider-a", config, "crabline");
+    providers.push(provider);
+    const probe = await provider.probe(createContext(config));
+    expect(probe.details).toContain(`public webhook ${publicUrl}`);
   });
 
   it.each(["authenticateWebhookRequest", "handleWebhookPayload"] as const)(
@@ -1038,7 +1009,7 @@ describe("local mock provider", () => {
       }),
     );
     await admitted;
-    (provider as ProviderAdapter).beginCleanup?.();
+    provider.beginCleanup();
     await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
     let cleanupResolved = false;
     const cleanup = provider.cleanup().then(() => {

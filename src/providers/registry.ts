@@ -7,7 +7,6 @@ import type {
   ProbeResult,
   ProviderAdapter,
   ProviderContext,
-  ProviderSupportStatus,
   SendContext,
   SendResult,
   WaitContext,
@@ -20,7 +19,6 @@ export type Registry = {
   resolve(providerId: string, fixtureId: string): ProviderAdapter;
 };
 
-type LazyAdapterId = BuiltinProviderAdapterId;
 type ProviderFactory = () => Promise<ProviderAdapter>;
 type ActiveWatch = {
   abort(): void;
@@ -36,62 +34,26 @@ type AdmittedOperation = {
   completion: Promise<unknown>;
   dispatch: DispatchBarrier;
 };
-type LazyProviderFactory = (params: {
-  config: ProviderConfig;
-  providerId: string;
-  userName: string;
-}) => Promise<ProviderAdapter>;
+type ProviderConstructor = new (
+  id: string,
+  config: ProviderConfig,
+  userName: string,
+) => ProviderAdapter;
 
-const LAZY_PROVIDER_FACTORIES = {
-  async discord({ config, providerId, userName }) {
-    const { DiscordProviderAdapter } = await import("./builtin/discord.js");
-    return new DiscordProviderAdapter(providerId, config, userName);
-  },
-  async feishu({ config, providerId, userName }) {
-    const { FeishuProviderAdapter } = await import("./builtin/feishu.js");
-    return new FeishuProviderAdapter(providerId, config, userName);
-  },
-  async googlechat({ config, providerId, userName }) {
-    const { GoogleChatProviderAdapter } = await import("./builtin/googlechat.js");
-    return new GoogleChatProviderAdapter(providerId, config, userName);
-  },
-  async imessage({ config, providerId, userName }) {
-    const { IMessageProviderAdapter } = await import("./builtin/imessage.js");
-    return new IMessageProviderAdapter(providerId, config, userName);
-  },
-  async loopback({ config, providerId, userName }) {
-    const { LoopbackProviderAdapter } = await import("./builtin/loopback.js");
-    return new LoopbackProviderAdapter(providerId, config, userName);
-  },
-  async matrix({ config, providerId, userName }) {
-    const { MatrixProviderAdapter } = await import("./builtin/matrix.js");
-    return new MatrixProviderAdapter(providerId, config, userName);
-  },
-  async mattermost({ config, providerId, userName }) {
-    const { MattermostProviderAdapter } = await import("./builtin/mattermost.js");
-    return new MattermostProviderAdapter(providerId, config, userName);
-  },
-  async msteams({ config, providerId, userName }) {
-    const { MsTeamsProviderAdapter } = await import("./builtin/msteams.js");
-    return new MsTeamsProviderAdapter(providerId, config, userName);
-  },
-  async slack({ config, providerId, userName }) {
-    const { SlackProviderAdapter } = await import("./builtin/slack.js");
-    return new SlackProviderAdapter(providerId, config, userName);
-  },
-  async telegram({ config, providerId, userName }) {
-    const { TelegramProviderAdapter } = await import("./builtin/telegram.js");
-    return new TelegramProviderAdapter(providerId, config, userName);
-  },
-  async whatsapp({ config, providerId, userName }) {
-    const { WhatsAppProviderAdapter } = await import("./builtin/whatsapp.js");
-    return new WhatsAppProviderAdapter(providerId, config, userName);
-  },
-  async zalo({ config, providerId, userName }) {
-    const { ZaloProviderAdapter } = await import("./builtin/zalo.js");
-    return new ZaloProviderAdapter(providerId, config, userName);
-  },
-} satisfies Record<LazyAdapterId, LazyProviderFactory>;
+const PROVIDER_LOADERS = {
+  discord: async () => (await import("./builtin/discord.js")).DiscordProviderAdapter,
+  feishu: async () => (await import("./builtin/feishu.js")).FeishuProviderAdapter,
+  googlechat: async () => (await import("./builtin/googlechat.js")).GoogleChatProviderAdapter,
+  imessage: async () => (await import("./builtin/imessage.js")).IMessageProviderAdapter,
+  loopback: async () => (await import("./builtin/loopback.js")).LoopbackProviderAdapter,
+  matrix: async () => (await import("./builtin/matrix.js")).MatrixProviderAdapter,
+  mattermost: async () => (await import("./builtin/mattermost.js")).MattermostProviderAdapter,
+  msteams: async () => (await import("./builtin/msteams.js")).MsTeamsProviderAdapter,
+  slack: async () => (await import("./builtin/slack.js")).SlackProviderAdapter,
+  telegram: async () => (await import("./builtin/telegram.js")).TelegramProviderAdapter,
+  whatsapp: async () => (await import("./builtin/whatsapp.js")).WhatsAppProviderAdapter,
+  zalo: async () => (await import("./builtin/zalo.js")).ZaloProviderAdapter,
+} satisfies Record<BuiltinProviderAdapterId, () => Promise<ProviderConstructor>>;
 
 function createDispatchBarrier(): DispatchBarrier {
   let resolveDispatch: (() => void) | undefined;
@@ -111,31 +73,14 @@ function createDispatchBarrier(): DispatchBarrier {
   return dispatch;
 }
 
-function isLazyAdapter(adapter: BuiltinAdapterId): adapter is LazyAdapterId {
-  return Object.hasOwn(LAZY_PROVIDER_FACTORIES, adapter);
-}
-
-function createLazyProvider(params: {
-  adapter: LazyAdapterId;
-  config: ProviderConfig;
-  providerId: string;
-  userName: string;
-}): ProviderAdapter {
-  return new LazyProviderAdapter({
-    adapterName: params.adapter,
-    factory: () => LAZY_PROVIDER_FACTORIES[params.adapter](params),
-    id: params.providerId,
-    normalizeTarget: getBuiltinTargetCodec(params.adapter).normalize,
-    platform: params.config.platform,
-    status: "ready",
-    supports: params.config.capabilities,
-  });
+function isLazyAdapter(adapter: BuiltinAdapterId): adapter is BuiltinProviderAdapterId {
+  return Object.hasOwn(PROVIDER_LOADERS, adapter);
 }
 
 export class LazyProviderAdapter implements ProviderAdapter {
   readonly id;
   readonly platform;
-  readonly status;
+  readonly status = "ready" as const;
   readonly supports;
 
   readonly #factory: ProviderFactory;
@@ -150,19 +95,16 @@ export class LazyProviderAdapter implements ProviderAdapter {
   #providerPromise: Promise<ProviderAdapter> | null = null;
 
   constructor(params: {
-    adapterName: string;
     factory: ProviderFactory;
     id: string;
     normalizeTarget: ProviderAdapter["normalizeTarget"];
     platform: ProviderAdapter["platform"];
-    status: ProviderSupportStatus;
     supports: ProviderAdapter["supports"];
   }) {
     this.#factory = params.factory;
     this.#normalizeTarget = params.normalizeTarget;
     this.id = params.id;
     this.platform = params.platform;
-    this.status = params.status;
     this.supports = params.supports;
   }
 
@@ -527,24 +469,22 @@ export function createRegistry(manifest: ManifestDefinition, manifestPath: strin
         });
       }
 
-      const context: ProviderContext = {
-        config,
-        fixture,
-        manifestPath,
-        providerId,
-        userName: manifest.userName,
-      };
-
-      if (isLazyAdapter(config.adapter)) {
-        return createLazyProvider({
-          adapter: config.adapter,
-          config,
-          providerId,
-          userName: manifest.userName,
-        });
+      const { adapter } = config;
+      const { userName } = manifest;
+      if (!isLazyAdapter(adapter)) {
+        return new ScriptProviderAdapter({ config, fixture, manifestPath, providerId, userName });
       }
 
-      return new ScriptProviderAdapter(context);
+      return new LazyProviderAdapter({
+        async factory() {
+          const Provider = await PROVIDER_LOADERS[adapter]();
+          return new Provider(providerId, config, userName);
+        },
+        id: providerId,
+        normalizeTarget: getBuiltinTargetCodec(adapter).normalize,
+        platform: config.platform,
+        supports: config.capabilities,
+      });
     },
   };
 }

@@ -1,9 +1,8 @@
 import { collectSlackAttachmentText, collectSlackBlockText } from "../slack-text.js";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import path from "node:path";
 import { CrablineError } from "../../core/errors.js";
 import type { ProviderConfig } from "../../config/schema.js";
-import { LocalMockProviderAdapter } from "../local-mock.js";
+import { LocalMockProviderAdapter, localWebhookOptions } from "../local-mock.js";
 import {
   slackTargetKey,
   SLACK_CHANNEL_ID_RULE,
@@ -424,7 +423,7 @@ export class SlackProviderAdapter extends LocalMockProviderAdapter implements Pr
               },
             }
           : {}),
-        defaultWebhook: { host: "127.0.0.1", path: "/slack/events", port: 8787 },
+        ...localWebhookOptions("slack", id, config),
         endpointLabel: "events endpoint",
         async handleWebhookPayload(payload) {
           return (
@@ -434,15 +433,9 @@ export class SlackProviderAdapter extends LocalMockProviderAdapter implements Pr
         },
         matchesThread: matchesSlackThread,
         normalizeWebhookPayload: normalizeSlackEventsPayload,
-        platform: "slack",
-        publicUrl: config.slack?.webhook.publicUrl,
-        recorderPath: config.slack?.recorder.path
-          ? path.resolve(config.slack.recorder.path)
-          : undefined,
         settleWebhookRequest({ accepted, payload }) {
           settleSlackEventReplay(replayState, payload, accepted);
         },
-        webhook: config.slack?.webhook,
       },
     });
   }

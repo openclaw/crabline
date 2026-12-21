@@ -1,8 +1,7 @@
 import { createPublicKey, verify, type KeyObject } from "node:crypto";
-import path from "node:path";
 import { CrablineError } from "../../core/errors.js";
 import type { ProviderConfig } from "../../config/schema.js";
-import { LocalMockProviderAdapter, resolveGeneratedLocalMockRecorderPath } from "../local-mock.js";
+import { LocalMockProviderAdapter, localWebhookOptions } from "../local-mock.js";
 import type { ProviderAdapter } from "../types.js";
 import { DISCORD_SNOWFLAKE_RULE, getBuiltinTargetCodec } from "../target-normalizers.js";
 import {
@@ -169,13 +168,6 @@ function discordInteractionText(data: Record<string, unknown>): string | undefin
   return parts.length > 0 ? parts.join(" ") : undefined;
 }
 
-function toRecorderPath(providerId: string, config: ProviderConfig): string {
-  const configuredPath = config.discord?.recorder.path;
-  return configuredPath
-    ? path.resolve(configuredPath)
-    : resolveGeneratedLocalMockRecorderPath(providerId);
-}
-
 export function normalizeDiscordWebhookPayload(payload: unknown) {
   if (!isRecord(payload)) {
     throw new CrablineError("Discord webhook payload must be an object", { kind: "inbound" });
@@ -310,20 +302,12 @@ export class DiscordProviderAdapter extends LocalMockProviderAdapter implements 
                 authenticateDiscordWebhook(publicKey, request, rawBody, authRuntime.now),
             }
           : {}),
-        defaultWebhook: {
-          host: "127.0.0.1",
-          path: "/discord/interactions",
-          port: 8788,
-        },
+        ...localWebhookOptions("discord", id, config),
         createWebhookSuccessResponse: createDiscordInteractionResponse,
         endpointLabel: "interactions endpoint",
         handleWebhookPayload: handleDiscordWebhookPayload,
         matchesThread: matchesDiscordThread,
         normalizeWebhookPayload: normalizeDiscordWebhookPayload,
-        platform: "discord",
-        publicUrl: config.discord?.webhook.publicUrl,
-        recorderPath: toRecorderPath(id, config),
-        webhook: config.discord?.webhook,
         webhookMethods: ["POST"],
       },
     });

@@ -1,7 +1,6 @@
-import path from "node:path";
 import { CrablineError } from "../../core/errors.js";
 import type { ProviderConfig } from "../../config/schema.js";
-import { LocalMockProviderAdapter, resolveGeneratedLocalMockRecorderPath } from "../local-mock.js";
+import { LocalMockProviderAdapter, localWebhookOptions } from "../local-mock.js";
 import { matchesNativeId } from "../native-ids.js";
 import {
   getBuiltinTargetCodec,
@@ -47,13 +46,6 @@ export function resolveTelegramAdapterConfig(
       ? { userName: telegramConfig?.userName ?? env.TELEGRAM_BOT_USERNAME! }
       : {}),
   };
-}
-
-function toRecorderPath(providerId: string, config: ProviderConfig): string {
-  const configuredPath = config.telegram?.recorder.path;
-  return configuredPath
-    ? path.resolve(configuredPath)
-    : resolveGeneratedLocalMockRecorderPath(providerId);
 }
 
 function normalizeGenericTelegramPayload(payload: Record<string, unknown>) {
@@ -227,17 +219,9 @@ export class TelegramProviderAdapter extends LocalMockProviderAdapter implements
               },
             }
           : {}),
-        defaultWebhook: {
-          host: "127.0.0.1",
-          path: "/telegram/webhook",
-          port: 8790,
-        },
+        ...localWebhookOptions("telegram", id, config),
         endpointLabel: "webhook endpoint",
         normalizeWebhookPayload: normalizeTelegramWebhookPayload,
-        platform: "telegram",
-        publicUrl: config.telegram?.webhook.publicUrl,
-        recorderPath: toRecorderPath(id, config),
-        webhook: config.telegram?.webhook,
       },
     });
   }

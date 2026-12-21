@@ -64,8 +64,6 @@ export const MATRIX_EVENT_ID_RULE: NativeIdRule = {
   validate: isMatrixEventId,
 };
 
-export { isMatrixEventId, isMatrixRoomId } from "../matrix-ids.js";
-
 export const MATTERMOST_ID_RULE: NativeIdRule = {
   example: "abcdefghijklmnopqrstuvwx12",
   name: "Mattermost id",
@@ -78,7 +76,7 @@ export const MSTEAMS_CONVERSATION_ID_RULE: NativeIdRule = {
   pattern: /^.+$/su,
 };
 
-export const TELEGRAM_CHAT_ID_RULE: NativeIdRule = {
+const TELEGRAM_CHAT_ID_RULE: NativeIdRule = {
   example: "-1001234567890 or @channelusername",
   name: "Telegram chat id",
   pattern: /^(?:-?[1-9]\d*|@[A-Za-z][A-Za-z0-9_]{4,31})$/u,
@@ -126,20 +124,23 @@ function requireNativeId(value: string, rule: NativeIdRule, label: string): stri
 
 function createNativeTargetCodec(options: {
   channel: NativeIdRule;
-  channelLabel?: string | undefined;
+  channelLabel: string;
+  unsupportedThread?: string;
   thread?: NativeIdRule | undefined;
   threadLabel?: string | undefined;
 }): LocalMockTargetCodec {
-  const channelLabel = options.channelLabel ?? "channelId";
   const threadLabel = options.threadLabel ?? "threadId";
   const threadRule = options.thread ?? options.channel;
 
   return {
     normalize(target): NormalizedTarget {
+      if (target.threadId && options.unsupportedThread) {
+        throw new CrablineError(options.unsupportedThread, { kind: "config" });
+      }
       const channelId = requireNativeId(
         target.channelId ?? target.id,
         options.channel,
-        channelLabel,
+        options.channelLabel,
       );
       const normalized: NormalizedTarget = {
         channelId,
@@ -269,19 +270,13 @@ const SLACK_TARGET_CODEC: LocalMockTargetCodec = {
   },
 };
 
-export function parseCanonicalTelegramTopic(
-  value: string,
-): { chatId: string; topicId: string } | undefined {
-  return parseCanonicalTelegramTopicWithRule(value, TELEGRAM_CHAT_ID_RULE);
-}
-
 export function parseCanonicalTelegramInboundTopic(
   value: string,
 ): { chatId: string; topicId: string } | undefined {
-  return parseCanonicalTelegramTopicWithRule(value, TELEGRAM_INBOUND_CHAT_ID_RULE);
+  return parseCanonicalTelegramTopic(value, TELEGRAM_INBOUND_CHAT_ID_RULE);
 }
 
-function parseCanonicalTelegramTopicWithRule(
+function parseCanonicalTelegramTopic(
   value: string,
   chatRule: NativeIdRule,
 ): { chatId: string; topicId: string } | undefined {
@@ -307,7 +302,7 @@ function parseCanonicalTelegramTopicWithRule(
 const TELEGRAM_TARGET_CODEC: LocalMockTargetCodec = {
   normalize(target) {
     const canonicalTopic = target.threadId
-      ? parseCanonicalTelegramTopic(target.threadId)
+      ? parseCanonicalTelegramTopic(target.threadId, TELEGRAM_CHAT_ID_RULE)
       : undefined;
     const targetChatIdValue = requireNativeId(
       target.channelId ?? target.id,
@@ -379,73 +374,6 @@ const GOOGLE_CHAT_TARGET_CODEC: LocalMockTargetCodec = {
   },
 };
 
-const MATRIX_TARGET_CODEC: LocalMockTargetCodec = {
-  normalize(target) {
-    const channelId = target.channelId ?? target.id;
-    if (!isMatrixRoomId(channelId)) {
-      throw new CrablineError(
-        `Matrix room_id must be a native ${MATRIX_ROOM_ID_RULE.name} such as ${MATRIX_ROOM_ID_RULE.example}.`,
-        { kind: "config" },
-      );
-    }
-    const normalized: NormalizedTarget = {
-      channelId,
-      id: target.id,
-      metadata: target.metadata,
-    };
-    if (target.threadId) {
-      if (!isMatrixEventId(target.threadId)) {
-        throw new CrablineError(
-          `Matrix event_id must be a native ${MATRIX_EVENT_ID_RULE.name} such as ${MATRIX_EVENT_ID_RULE.example}.`,
-          { kind: "config" },
-        );
-      }
-      normalized.threadId = target.threadId;
-    }
-    return normalized;
-  },
-  resolveThreadId(target) {
-    const normalized = this.normalize(target);
-    return normalized.threadId ?? normalized.channelId ?? normalized.id;
-  },
-};
-
-const ZALO_BASE_TARGET_CODEC = createNativeTargetCodec({
-  channel: ZALO_ID_RULE,
-  channelLabel: "Zalo user_id or oa_id",
-});
-
-const ZALO_TARGET_CODEC: LocalMockTargetCodec = {
-  normalize(target) {
-    if (target.threadId) {
-      throw new CrablineError(ZALO_UNSUPPORTED_THREAD_TARGET_ERROR, { kind: "config" });
-    }
-    return ZALO_BASE_TARGET_CODEC.normalize(target);
-  },
-  resolveThreadId(target) {
-    const normalized = this.normalize(target);
-    return normalized.channelId ?? normalized.id;
-  },
-};
-
-const WHATSAPP_BASE_TARGET_CODEC = createNativeTargetCodec({
-  channel: WHATSAPP_WA_ID_RULE,
-  channelLabel: "WhatsApp wa_id",
-});
-
-const WHATSAPP_TARGET_CODEC: LocalMockTargetCodec = {
-  normalize(target) {
-    if (target.threadId) {
-      throw new CrablineError(WHATSAPP_UNSUPPORTED_THREAD_TARGET_ERROR, { kind: "config" });
-    }
-    return WHATSAPP_BASE_TARGET_CODEC.normalize(target);
-  },
-  resolveThreadId(target) {
-    const normalized = this.normalize(target);
-    return normalized.channelId ?? normalized.id;
-  },
-};
-
 const BUILTIN_TARGET_CODECS = {
   discord: createNativeTargetCodec({
     channel: DISCORD_SNOWFLAKE_RULE,
@@ -465,7 +393,12 @@ const BUILTIN_TARGET_CODECS = {
     channelLabel: "iMessage recipient or chat GUID",
   }),
   loopback: createGenericLocalMockTargetCodec("loopback"),
-  matrix: MATRIX_TARGET_CODEC,
+  matrix: createNativeTargetCodec({
+    channel: MATRIX_ROOM_ID_RULE,
+    channelLabel: "Matrix room_id",
+    thread: MATRIX_EVENT_ID_RULE,
+    threadLabel: "Matrix event_id",
+  }),
   mattermost: createNativeTargetCodec({
     channel: MATTERMOST_ID_RULE,
     channelLabel: "Mattermost channel_id",
@@ -476,8 +409,16 @@ const BUILTIN_TARGET_CODECS = {
   }),
   slack: SLACK_TARGET_CODEC,
   telegram: TELEGRAM_TARGET_CODEC,
-  whatsapp: WHATSAPP_TARGET_CODEC,
-  zalo: ZALO_TARGET_CODEC,
+  whatsapp: createNativeTargetCodec({
+    channel: WHATSAPP_WA_ID_RULE,
+    channelLabel: "WhatsApp wa_id",
+    unsupportedThread: WHATSAPP_UNSUPPORTED_THREAD_TARGET_ERROR,
+  }),
+  zalo: createNativeTargetCodec({
+    channel: ZALO_ID_RULE,
+    channelLabel: "Zalo user_id or oa_id",
+    unsupportedThread: ZALO_UNSUPPORTED_THREAD_TARGET_ERROR,
+  }),
 } satisfies Record<BuiltinProviderAdapterId, LocalMockTargetCodec>;
 
 export function getBuiltinTargetCodec(adapter: BuiltinProviderAdapterId): LocalMockTargetCodec {

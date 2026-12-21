@@ -29,10 +29,7 @@ export function optionalString(value: Record<string, unknown>, key: string): str
   return typeof child === "string" && child.length > 0 ? child : undefined;
 }
 
-export function optionalNumberString(
-  value: Record<string, unknown>,
-  key: string,
-): string | undefined {
+function optionalNumberString(value: Record<string, unknown>, key: string): string | undefined {
   const child = value[key];
   return typeof child === "number" || typeof child === "bigint"
     ? numericNativeId(child)

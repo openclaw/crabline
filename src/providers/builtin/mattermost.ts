@@ -1,8 +1,7 @@
-import path from "node:path";
 import { CrablineError } from "../../core/errors.js";
 import type { ProviderConfig } from "../../config/schema.js";
 import { isLoopbackHost } from "../../servers/http.js";
-import { LocalMockProviderAdapter, resolveGeneratedLocalMockRecorderPath } from "../local-mock.js";
+import { LocalMockProviderAdapter, localWebhookOptions } from "../local-mock.js";
 import { appendRecordedInbound } from "../recorder.js";
 import type { ProviderAdapter } from "../types.js";
 import { getBuiltinTargetCodec, MATTERMOST_ID_RULE } from "../target-normalizers.js";
@@ -82,9 +81,7 @@ export class MattermostProviderAdapter extends LocalMockProviderAdapter implemen
       requirement: "webhookToken or MATTERMOST_TOKEN",
       webhook: config.mattermost?.webhook,
     });
-    const recorderPath = config.mattermost?.recorder.path
-      ? path.resolve(config.mattermost.recorder.path)
-      : resolveGeneratedLocalMockRecorderPath(id);
+    const options = localWebhookOptions("mattermost", id, config);
     super({
       codec: getBuiltinTargetCodec("mattermost"),
       config,
@@ -99,7 +96,7 @@ export class MattermostProviderAdapter extends LocalMockProviderAdapter implemen
               },
             }
           : {}),
-        defaultWebhook: { host: "127.0.0.1", path: "/mattermost/webhook", port: 8793 },
+        ...options,
         endpointLabel: "webhook endpoint",
         matchesThread: matchesMattermostThread,
         handleWebhookPayload: async (payload, request) => {
@@ -125,7 +122,7 @@ export class MattermostProviderAdapter extends LocalMockProviderAdapter implemen
           const messageId =
             normalized.id ??
             `mattermost-mock-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-          await appendRecordedInbound(recorderPath, {
+          await appendRecordedInbound(options.recorderPath, {
             author: normalized.author,
             id: messageId,
             provider: id,
@@ -140,10 +137,6 @@ export class MattermostProviderAdapter extends LocalMockProviderAdapter implemen
           });
         },
         normalizeWebhookPayload: normalizeMattermostWebhookPayload,
-        platform: "mattermost",
-        publicUrl: config.mattermost?.webhook.publicUrl,
-        recorderPath,
-        webhook: config.mattermost?.webhook,
         webhookMethods: ["POST"],
       },
     });

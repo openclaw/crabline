@@ -1,7 +1,6 @@
-import path from "node:path";
 import { CrablineError } from "../../core/errors.js";
 import type { ProviderConfig } from "../../config/schema.js";
-import { LocalMockProviderAdapter } from "../local-mock.js";
+import { LocalMockProviderAdapter, localWebhookOptions } from "../local-mock.js";
 import { matchesNativeId } from "../native-ids.js";
 import type { ProviderAdapter } from "../types.js";
 import { getBuiltinTargetCodec, IMESSAGE_THREAD_RULE } from "../target-normalizers.js";
@@ -86,16 +85,10 @@ export class IMessageProviderAdapter extends LocalMockProviderAdapter implements
       config,
       id,
       options: {
-        defaultWebhook: { host: "127.0.0.1", path: "/imessage/webhook", port: 8796 },
+        ...localWebhookOptions("imessage", id, config),
         endpointLabel: "webhook endpoint",
         matchesThread: matchesIMessageThread,
         normalizeWebhookPayload: normalizeIMessageWebhookPayload,
-        platform: "imessage",
-        publicUrl: config.imessage?.webhook.publicUrl,
-        recorderPath: config.imessage?.recorder.path
-          ? path.resolve(config.imessage.recorder.path)
-          : undefined,
-        webhook: config.imessage?.webhook,
       },
     });
   }
