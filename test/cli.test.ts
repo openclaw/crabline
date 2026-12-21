@@ -1,10 +1,13 @@
-import { publishReadyFile, removeReadyFile } from "../src/cli/ready-file.js";
-import { EventEmitter } from "node:events";
+import {
+  acquireReadyFileLease,
+  publishReadyFileUnlocked,
+  removeReadyFileIfOwned,
+} from "../src/cli/ready-file.js";
 import { closeSync, fstatSync, openSync, type Stats } from "node:fs";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createProgram, runCli, waitForShutdown } from "../src/cli/program.js";
+import { createProgram, runCli } from "../src/cli/program.js";
 import type { StartCrablineServerParams, StartedCrablineServer } from "../src/servers/index.js";
 import type { StartedSlackServer } from "../src/servers/slack.js";
 import {
@@ -69,6 +72,23 @@ afterEach(async () => {
   lockState.releaseError = undefined;
   await Promise.all(directories.splice(0).map(disposeTempDir));
 });
+
+function telegramServer(close: () => Promise<void> = async () => undefined): StartedCrablineServer {
+  const baseUrl = "http://127.0.0.1:12345";
+  return {
+    close,
+    manifest: {
+      adminToken: "fake",
+      baseUrl,
+      botToken: "sample",
+      endpoints: { adminInboundUrl: `${baseUrl}/crabline/telegram/inbound`, apiRoot: baseUrl },
+      env: { TELEGRAM_BOT_TOKEN: "sample" },
+      provider: "telegram",
+      recorderPath: "telegram.jsonl",
+      version: 1,
+    },
+  };
+}
 
 const createConfig = async (): Promise<string> => {
   const directory = await createTempDir();
@@ -756,18 +776,57 @@ describe("cli", () => {
     expect(captured.stderr.join("")).toContain(`Unable to load config file "${configPath}"`);
   });
 
-  it("closes once and removes both shutdown listeners", async () => {
-    const signals = new EventEmitter();
+  it("releases the lease without starting a server if signalled during acquisition", async () => {
+    const release = vi.fn(async () => undefined);
+    const startServer = vi.fn(async () => telegramServer());
+    const program = createProgram(() => undefined, {
+      acquireReadyFileLease: async () => {
+        process.emit("SIGINT", "SIGINT");
+        return release;
+      },
+      startServer,
+    });
+    await program.parseAsync([
+      "node",
+      "crabline",
+      "serve",
+      "telegram",
+      "--ready-file",
+      "server.json",
+    ]);
+    expect(startServer).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("closes once without publishing if signalled during startup", async () => {
     const close = vi.fn(async () => undefined);
-    const shutdown = waitForShutdown(close, signals);
-
-    signals.emit("SIGINT");
-    signals.emit("SIGTERM");
-    await shutdown;
-
-    expect(close).toHaveBeenCalledTimes(1);
-    expect(signals.listenerCount("SIGINT")).toBe(0);
-    expect(signals.listenerCount("SIGTERM")).toBe(0);
+    const publish = vi.fn<typeof publishReadyFileUnlocked>();
+    const release = vi.fn(async () => undefined);
+    const program = createProgram(() => undefined, {
+      acquireReadyFileLease: async () => release,
+      publishReadyFile: publish,
+      startServer: async () => {
+        process.emit("SIGTERM", "SIGTERM");
+        process.emit("SIGINT", "SIGINT");
+        return telegramServer(close);
+      },
+    });
+    const baseline = [process.listenerCount("SIGTERM"), process.listenerCount("SIGINT")];
+    const captured = await captureWrites(async () => {
+      await program.parseAsync([
+        "node",
+        "crabline",
+        "serve",
+        "telegram",
+        "--ready-file",
+        "server.json",
+      ]);
+    });
+    expect(captured.stdout).toEqual([]);
+    expect(publish).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+    expect([process.listenerCount("SIGTERM"), process.listenerCount("SIGINT")]).toEqual(baseline);
   });
 
   it("preserves an existing ready file when replacement startup fails", async () => {
@@ -805,7 +864,9 @@ describe("cli", () => {
     const statSpy = vi.spyOn(fs, "stat").mockRejectedValueOnce(identityError);
 
     try {
-      await expect(publishReadyFile(readyFile, "replacement\n")).rejects.toBe(identityError);
+      await expect(publishReadyFileUnlocked(readyFile, "replacement\n")).rejects.toBe(
+        identityError,
+      );
     } finally {
       statSpy.mockRestore();
     }
@@ -820,7 +881,7 @@ describe("cli", () => {
     await writeText(readyFile, "stale\n");
     const linkSpy = vi.spyOn(fs, "link");
 
-    await expect(publishReadyFile(readyFile, "replacement\n")).resolves.toBeDefined();
+    await expect(publishReadyFileUnlocked(readyFile, "replacement\n")).resolves.toBeDefined();
 
     expect(linkSpy).not.toHaveBeenCalled();
     linkSpy.mockRestore();
@@ -839,7 +900,7 @@ describe("cli", () => {
     const staleTime = new Date(Date.now() - 20_000);
     await fs.utimes(lockPath, staleTime, staleTime);
 
-    await expect(publishReadyFile(readyFile, "manifest\n")).rejects.toMatchObject({
+    await expect(acquireReadyFileLease(readyFile)).rejects.toMatchObject({
       code: "ELOCKED",
     });
     await expect(fs.readFile(sentinelPath, "utf8")).resolves.toBe("unrelated\n");
@@ -852,7 +913,20 @@ describe("cli", () => {
     const releaseError = new Error("release exploded");
     lockState.releaseError = releaseError;
 
-    await expect(publishReadyFile(readyFile, "manifest\n")).rejects.toBe(releaseError);
+    const program = createProgram(() => undefined, { startServer: async () => telegramServer() });
+    await captureWrites(async () => {
+      await expect(
+        program.parseAsync([
+          "node",
+          "crabline",
+          "serve",
+          "telegram",
+          "--once",
+          "--ready-file",
+          readyFile,
+        ]),
+      ).rejects.toBe(releaseError);
+    });
 
     await expect(fs.readFile(readyFile, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   });
@@ -863,7 +937,7 @@ describe("cli", () => {
     const readyFile = path.join(directory, "server.json");
     const displacedFile = path.join(directory, "displaced.json");
     const contents = "owned\n";
-    const identity = await publishReadyFile(readyFile, contents);
+    const identity = await publishReadyFileUnlocked(readyFile, contents);
     const actualRename = fs.rename;
     const renameSpy = vi.spyOn(fs, "rename").mockImplementation(async (source, destination) => {
       if (source === readyFile && String(destination).endsWith(".remove")) {
@@ -874,7 +948,7 @@ describe("cli", () => {
     });
 
     try {
-      await removeReadyFile(readyFile, contents, identity);
+      await removeReadyFileIfOwned(readyFile, contents, identity);
     } finally {
       renameSpy.mockRestore();
     }
@@ -889,24 +963,7 @@ describe("cli", () => {
     const close = vi.fn(async () => undefined);
     const removeReadyFileMock = vi.fn(async () => undefined);
     const publishError = new Error("publish exploded");
-    const server = {
-      close,
-      manifest: {
-        adminToken: "admin",
-        baseUrl: "http://127.0.0.1:12345",
-        botToken: "424242:token",
-        endpoints: {
-          adminInboundUrl: "http://127.0.0.1:12345/crabline/telegram/inbound",
-          apiRoot: "http://127.0.0.1:12345",
-        },
-        env: {
-          TELEGRAM_BOT_TOKEN: "424242:token",
-        },
-        provider: "telegram",
-        recorderPath: path.join(directory, "telegram.jsonl"),
-        version: 1,
-      },
-    } satisfies StartedCrablineServer;
+    const server = telegramServer(close);
     const program = createProgram(() => undefined, {
       publishReadyFile: async () => {
         throw publishError;
@@ -942,27 +999,10 @@ describe("cli", () => {
     const closeStarted = new Promise<void>((resolve) => {
       markCloseStarted = resolve;
     });
-    const server = {
-      async close() {
-        markCloseStarted?.();
-        await closeBlocked;
-      },
-      manifest: {
-        adminToken: "fake",
-        baseUrl: "http://127.0.0.1:12345",
-        botToken: "sample",
-        endpoints: {
-          adminInboundUrl: "http://127.0.0.1:12345/crabline/telegram/inbound",
-          apiRoot: "http://127.0.0.1:12345",
-        },
-        env: {
-          TELEGRAM_BOT_TOKEN: "sample",
-        },
-        provider: "telegram",
-        recorderPath: path.join(directory, "telegram.jsonl"),
-        version: 1,
-      },
-    } satisfies StartedCrablineServer;
+    const server = telegramServer(async () => {
+      markCloseStarted?.();
+      await closeBlocked;
+    });
     const firstProgram = createProgram(() => undefined, {
       startServer: async () => server,
     });
@@ -1043,24 +1083,7 @@ describe("cli", () => {
         };
       },
       removeReadyFile: removeReadyFileMock,
-      startServer: async () => ({
-        close,
-        manifest: {
-          adminToken: "admin",
-          baseUrl: "http://127.0.0.1:12345",
-          botToken: ["424242", "test-token-placeholder"].join(":"),
-          endpoints: {
-            adminInboundUrl: "http://127.0.0.1:12345/crabline/telegram/inbound",
-            apiRoot: "http://127.0.0.1:12345",
-          },
-          env: {
-            TELEGRAM_BOT_TOKEN: ["424242", "test-token-placeholder"].join(":"),
-          },
-          provider: "telegram",
-          recorderPath: path.join(directory, "telegram.jsonl"),
-          version: 1,
-        },
-      }),
+      startServer: async () => telegramServer(close),
     });
     const captured = await captureWrites(async () => {
       const running = program.parseAsync([
@@ -1093,22 +1116,7 @@ describe("cli", () => {
     directories.push(directory);
     const readyFile = path.join(directory, "server.json");
     const program = createProgram(() => undefined, {
-      startServer: async () => ({
-        close: async () => undefined,
-        manifest: {
-          adminToken: "fake",
-          baseUrl: "http://127.0.0.1:12345",
-          botToken: "sample",
-          endpoints: {
-            adminInboundUrl: "http://127.0.0.1:12345/crabline/telegram/inbound",
-            apiRoot: "http://127.0.0.1:12345",
-          },
-          env: { TELEGRAM_BOT_TOKEN: "sample" },
-          provider: "telegram",
-          recorderPath: path.join(directory, "telegram.jsonl"),
-          version: 1,
-        },
-      }),
+      startServer: async () => telegramServer(),
     });
 
     await program.parseAsync([
@@ -1135,22 +1143,7 @@ describe("cli", () => {
       throw closeError;
     });
     const program = createProgram(() => undefined, {
-      startServer: async () => ({
-        close,
-        manifest: {
-          adminToken: "fake",
-          baseUrl: "http://127.0.0.1:12345",
-          botToken: "sample",
-          endpoints: {
-            adminInboundUrl: "http://127.0.0.1:12345/crabline/telegram/inbound",
-            apiRoot: "http://127.0.0.1:12345",
-          },
-          env: { TELEGRAM_BOT_TOKEN: "sample" },
-          provider: "telegram",
-          recorderPath: "telegram.jsonl",
-          version: 1,
-        },
-      }),
+      startServer: async () => telegramServer(close),
     });
     const running = program
       .parseAsync(["node", "crabline", "--json", "serve", "telegram"])
@@ -1173,22 +1166,7 @@ describe("cli", () => {
     );
     const baseline = process.listenerCount("SIGTERM");
     const program = createProgram(() => undefined, {
-      startServer: async () => ({
-        close,
-        manifest: {
-          adminToken: "fake",
-          baseUrl: "http://127.0.0.1:12345",
-          botToken: "sample",
-          endpoints: {
-            adminInboundUrl: "http://127.0.0.1:12345/crabline/telegram/inbound",
-            apiRoot: "http://127.0.0.1:12345",
-          },
-          env: { TELEGRAM_BOT_TOKEN: "sample" },
-          provider: "telegram",
-          recorderPath: "telegram.jsonl",
-          version: 1,
-        },
-      }),
+      startServer: async () => telegramServer(close),
     });
     const running = program.parseAsync(["node", "crabline", "--json", "serve", "telegram"]);
     await vi.waitFor(() => expect(process.listenerCount("SIGTERM")).toBeGreaterThan(baseline));
@@ -1646,26 +1624,10 @@ describe("cli", () => {
       removeReadyFile: async () => {
         throw removeError;
       },
-      startServer: async () => ({
-        async close() {
+      startServer: async () =>
+        telegramServer(async () => {
           throw closeError;
-        },
-        manifest: {
-          adminToken: "admin",
-          baseUrl: "http://127.0.0.1:12345",
-          botToken: ["424242", "test-token-placeholder"].join(":"),
-          endpoints: {
-            adminInboundUrl: "http://127.0.0.1:12345/crabline/telegram/inbound",
-            apiRoot: "http://127.0.0.1:12345",
-          },
-          env: {
-            TELEGRAM_BOT_TOKEN: ["424242", "test-token-placeholder"].join(":"),
-          },
-          provider: "telegram",
-          recorderPath: path.join(directory, "telegram.jsonl"),
-          version: 1,
-        },
-      }),
+        }),
     });
 
     const failure = await program
@@ -1703,22 +1665,7 @@ describe("cli", () => {
         size: 1n,
       }),
       removeReadyFile: remove,
-      startServer: async () => ({
-        close,
-        manifest: {
-          adminToken: "admin",
-          baseUrl: "http://127.0.0.1:12345",
-          botToken: "sample",
-          endpoints: {
-            adminInboundUrl: "http://127.0.0.1:12345/crabline/telegram/inbound",
-            apiRoot: "http://127.0.0.1:12345",
-          },
-          env: { TELEGRAM_BOT_TOKEN: "sample" },
-          provider: "telegram",
-          recorderPath: "telegram.jsonl",
-          version: 1,
-        },
-      }),
+      startServer: async () => telegramServer(close),
     });
 
     try {
@@ -1756,24 +1703,10 @@ describe("cli", () => {
         size: 1n,
       }),
       removeReadyFile: remove,
-      startServer: async () => ({
-        async close() {
+      startServer: async () =>
+        telegramServer(async () => {
           throw closeError;
-        },
-        manifest: {
-          adminToken: "admin",
-          baseUrl: "http://127.0.0.1:12345",
-          botToken: "sample",
-          endpoints: {
-            adminInboundUrl: "http://127.0.0.1:12345/crabline/telegram/inbound",
-            apiRoot: "http://127.0.0.1:12345",
-          },
-          env: { TELEGRAM_BOT_TOKEN: "sample" },
-          provider: "telegram",
-          recorderPath: "telegram.jsonl",
-          version: 1,
-        },
-      }),
+        }),
     });
 
     await expect(

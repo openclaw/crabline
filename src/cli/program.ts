@@ -287,13 +287,6 @@ function containsWatchShutdownDeadline(error: unknown, seen = new Set<object>())
   return "cause" in error && containsWatchShutdownDeadline(error.cause, seen);
 }
 
-async function withManifest<T>(
-  options: GlobalOptions,
-  action: (context: Awaited<ReturnType<typeof loadManifest>>) => Promise<T>,
-): Promise<T> {
-  return action(await loadManifest(options.config));
-}
-
 function rejectedSecretOption(flags: string, optionName: string, envName: string): Option {
   return new Option(flags).hideHelp().argParser(() => {
     throw new CrablineError(
@@ -304,14 +297,14 @@ function rejectedSecretOption(flags: string, optionName: string, envName: string
 }
 
 function parseCredentialsFd(value: string): number {
-  if (!/^[0-9]+$/u.test(value)) {
-    throw new CrablineError(
-      "Serve credentials file descriptor must be 0 or an integer greater than 2.",
-      { kind: "config" },
-    );
-  }
   const fd = Number(value);
-  if (!Number.isSafeInteger(fd) || fd === 1 || fd === 2 || fd > 2_147_483_647) {
+  if (
+    !/^[0-9]+$/u.test(value) ||
+    !Number.isSafeInteger(fd) ||
+    fd === 1 ||
+    fd === 2 ||
+    fd > 2_147_483_647
+  ) {
     throw new CrablineError(
       "Serve credentials file descriptor must be 0 or an integer greater than 2.",
       { kind: "config" },
@@ -468,32 +461,12 @@ export function createProgram(
       );
     });
 
-  program
-    .command("probe <fixtureId>")
-    .description("Probe provider readiness using a fixture")
-    .action(async (fixtureId) => {
-      const options = program.opts() as GlobalOptions;
-      const { manifest, path } = await loadManifest(options.config);
-      const fixture = manifest.fixtures.find((entry) => entry.id === fixtureId);
-      if (!fixture) {
-        throw new CrablineError(`Unknown fixture: ${fixtureId}`, { kind: "config" });
-      }
-      const registry = registryFactory(manifest, path);
-      const result = await runFixtureCommand({
-        fixtureId: fixture.id,
-        manifest,
-        manifestPath: path,
-        modeOverride: "probe",
-        registry,
-      });
-      setExitCode(computeExitCode(result));
-      await print(options.json ? formatCliJson(result) : formatRunResultText(result));
-    });
-
-  for (const mode of ["send", "roundtrip", "agent"] as const) {
+  for (const mode of ["probe", "send", "roundtrip", "agent"] as const) {
     program
       .command(`${mode} <fixtureId>`)
-      .description(`${mode} a fixture`)
+      .description(
+        mode === "probe" ? "Probe provider readiness using a fixture" : `${mode} a fixture`,
+      )
       .action(async (fixtureId) => {
         const options = program.opts() as GlobalOptions;
         const { manifest, path } = await loadManifest(options.config);
@@ -533,106 +506,102 @@ export function createProgram(
     .description("Watch inbound messages for one fixture using provider webhook/recorder mode")
     .action(async (fixtureId) => {
       const options = program.opts() as GlobalOptions;
-      await withManifest(options, async ({ manifest, path }) => {
-        const fixture = manifest.fixtures.find((entry) => entry.id === fixtureId);
-        if (!fixture) {
-          throw new CrablineError(`Unknown fixture: ${fixtureId}`, { kind: "config" });
-        }
+      const { manifest, path } = await loadManifest(options.config);
+      const fixture = manifest.fixtures.find((entry) => entry.id === fixtureId);
+      if (!fixture) {
+        throw new CrablineError(`Unknown fixture: ${fixtureId}`, { kind: "config" });
+      }
 
-        const provider = registryFactory(manifest, path).resolve(fixture.provider, fixture.id);
-        if (!provider.watch) {
-          throw new CrablineError(`Provider "${fixture.provider}" does not implement watch.`, {
-            kind: "config",
-          });
-        }
-
-        const controller = new AbortController();
-        const shutdownDeadline = createWatchShutdownDeadline();
-        let iterator:
-          | AsyncIterator<NonNullable<Awaited<ReturnType<typeof provider.waitForInbound>>>>
-          | undefined;
-        const stopWatch = onceAsync(async () => {
-          shutdownDeadline.start();
-          controller.abort();
-          const returnResult = iterator?.return?.();
-          if (returnResult) {
-            await shutdownDeadline.race(returnResult, "watch iterator return");
-          }
+      const provider = registryFactory(manifest, path).resolve(fixture.provider, fixture.id);
+      if (!provider.watch) {
+        throw new CrablineError(`Provider "${fixture.provider}" does not implement watch.`, {
+          kind: "config",
         });
-        const shutdown = installShutdownHandler(stopWatch);
-        const shutdownSettled = shutdown.wait().then(() => WATCH_SHUTDOWN_REACHED);
-        const lifecycleErrors: unknown[] = [];
-        try {
-          const watchContext = {
-            config: manifest.providers[fixture.provider]!,
-            fixture,
-            manifestPath: path,
-            providerId: fixture.provider,
-            signal: controller.signal,
-            userName: manifest.userName,
-          };
-          if (watchContext.config.adapter === "script") {
-            assertScriptStdinPayloadSize({
-              fixture,
-              provider: {
-                config: watchContext.config,
-                id: fixture.provider,
-                manifestPath: path,
-              },
-              watch: {
-                target: fixture.target,
-              },
-            });
-          }
-          const watch = provider.watch(watchContext);
-          iterator = watch[Symbol.asyncIterator]();
-          while (true) {
-            const result = await Promise.race([iterator.next(), shutdownSettled]);
-            if (typeof result === "symbol") {
-              break;
-            }
-            if (result.done) {
-              break;
-            }
-            const message = result.value;
-            const written = await shutdownDeadline.race(
-              print(
-                options.json
-                  ? formatCliJson(message)
-                  : `${sanitizeTerminalText(message.sentAt, true)} ${sanitizeTerminalText(message.author, true)} ${sanitizeTerminalText(message.text, true)}`,
-              ),
-              "watch output write",
-            );
-            if (!written) {
-              break;
-            }
-          }
-        } catch (error) {
-          lifecycleErrors.push(error);
-        }
-        try {
-          await stopWatch();
-        } catch (error) {
-          if (!lifecycleErrors.includes(error)) {
-            lifecycleErrors.push(error);
-          }
-        }
-        try {
-          const cleanup = provider.cleanup?.();
-          if (cleanup) {
-            await shutdownDeadline.race(cleanup, "cleanup");
-          }
-        } catch (error) {
-          if (!lifecycleErrors.includes(error)) {
-            lifecycleErrors.push(error);
-          }
-        } finally {
-          shutdown.dispose();
-        }
-        if (lifecycleErrors.length > 0) {
-          throw combineLifecycleErrors(lifecycleErrors, "Crabline watch lifecycle failed.");
+      }
+
+      const controller = new AbortController();
+      const shutdownDeadline = createWatchShutdownDeadline();
+      let iterator:
+        | AsyncIterator<NonNullable<Awaited<ReturnType<typeof provider.waitForInbound>>>>
+        | undefined;
+      const stopWatch = onceAsync(async () => {
+        shutdownDeadline.start();
+        controller.abort();
+        const returnResult = iterator?.return?.();
+        if (returnResult) {
+          await shutdownDeadline.race(returnResult, "watch iterator return");
         }
       });
+      const shutdown = listenForShutdown();
+      const shutdownSettled = shutdown.wait.then(stopWatch).then(() => WATCH_SHUTDOWN_REACHED);
+      const lifecycleErrors: unknown[] = [];
+      try {
+        const watchContext = {
+          config: manifest.providers[fixture.provider]!,
+          fixture,
+          manifestPath: path,
+          providerId: fixture.provider,
+          signal: controller.signal,
+          userName: manifest.userName,
+        };
+        if (watchContext.config.adapter === "script") {
+          assertScriptStdinPayloadSize({
+            fixture,
+            provider: {
+              config: watchContext.config,
+              id: fixture.provider,
+              manifestPath: path,
+            },
+            watch: {
+              target: fixture.target,
+            },
+          });
+        }
+        const watch = provider.watch(watchContext);
+        iterator = watch[Symbol.asyncIterator]();
+        while (true) {
+          const result = await Promise.race([iterator.next(), shutdownSettled]);
+          if (typeof result === "symbol" || result.done) {
+            break;
+          }
+          const message = result.value;
+          const written = await shutdownDeadline.race(
+            print(
+              options.json
+                ? formatCliJson(message)
+                : `${sanitizeTerminalText(message.sentAt, true)} ${sanitizeTerminalText(message.author, true)} ${sanitizeTerminalText(message.text, true)}`,
+            ),
+            "watch output write",
+          );
+          if (!written) {
+            break;
+          }
+        }
+      } catch (error) {
+        lifecycleErrors.push(error);
+      }
+      try {
+        await stopWatch();
+      } catch (error) {
+        if (!lifecycleErrors.includes(error)) {
+          lifecycleErrors.push(error);
+        }
+      }
+      try {
+        const cleanup = provider.cleanup?.();
+        if (cleanup) {
+          await shutdownDeadline.race(cleanup, "cleanup");
+        }
+      } catch (error) {
+        if (!lifecycleErrors.includes(error)) {
+          lifecycleErrors.push(error);
+        }
+      } finally {
+        shutdown.dispose();
+      }
+      if (lifecycleErrors.length > 0) {
+        throw combineLifecycleErrors(lifecycleErrors, "Crabline watch lifecycle failed.");
+      }
     });
 
   program
@@ -685,173 +654,89 @@ export function createProgram(
           kind: "config",
         });
       }
-      if (!/^[0-9]+$/u.test(commandOptions.port)) {
-        throw new CrablineError(`Invalid local server port: ${commandOptions.port}`, {
-          kind: "config",
-        });
-      }
       const port = Number(commandOptions.port);
-      if (!Number.isInteger(port) || port < 0 || port > 65_535) {
+      if (!/^[0-9]+$/u.test(commandOptions.port) || port > 65_535) {
         throw new CrablineError(`Invalid local server port: ${commandOptions.port}`, {
           kind: "config",
         });
       }
       const factory = SERVE_PARAM_FACTORIES[provider];
-      if (!factory) {
-        throw new CrablineError(`Unsupported server channel: ${provider}`, {
-          kind: "config",
-        });
-      }
       const credentials = await resolveServeCredentials(commandOptions.credentialsFd);
       commandOptions.accessToken = credentials.accessToken;
       commandOptions.adminToken = credentials.adminToken;
       commandOptions.botToken = credentials.botToken;
       commandOptions.signingSecret = credentials.signingSecret;
       let server: StartedCrablineServer | undefined;
-      let startupSettled = false;
-      let settleStartup: (() => void) | undefined;
-      const startup = new Promise<void>((resolve) => {
-        settleStartup = resolve;
-      });
-      const finishStartup = () => {
-        if (!startupSettled) {
-          startupSettled = true;
-          settleStartup?.();
-        }
-      };
-      let publicationSettled = false;
-      let settlePublication: (() => void) | undefined;
-      const publication = new Promise<void>((resolve) => {
-        settlePublication = resolve;
-      });
-      const finishPublication = () => {
-        if (!publicationSettled) {
-          publicationSettled = true;
-          settlePublication?.();
-        }
-      };
       let releaseReadyLease: (() => Promise<void>) | undefined;
       let publishedReady: { contents: string; identity: ReadyFileIdentity } | undefined;
-      const close = onceAsync(async () => {
-        await startup;
-        await publication;
-        const lifecycleErrors: unknown[] = [];
-        if (commandOptions.readyFile && publishedReady) {
-          try {
-            await removeReady(
-              commandOptions.readyFile,
-              publishedReady.contents,
-              publishedReady.identity,
-            );
-          } catch (error) {
-            lifecycleErrors.push(error);
-          }
-        }
-        let serverClosed = false;
-        try {
-          await server?.close();
-          serverClosed = true;
-        } catch (error) {
-          lifecycleErrors.push(error);
-        }
-        if (serverClosed && releaseReadyLease) {
-          try {
-            await releaseReadyLease();
-          } catch (error) {
-            lifecycleErrors.push(error);
-          }
-        }
-        if (lifecycleErrors.length > 0) {
-          throw combineLifecycleErrors(lifecycleErrors, "Crabline server shutdown failed.");
-        }
-      });
-      const shutdown = installShutdownHandler(close);
-      let actionFailed = false;
-      let actionError: unknown;
+      const shutdown = listenForShutdown();
+      const errors: unknown[] = [];
       try {
         if (commandOptions.readyFile) {
           releaseReadyLease = await acquireReadyLease(commandOptions.readyFile);
         }
-        if (shutdown.requested()) {
-          finishStartup();
-          finishPublication();
-          await shutdown.wait();
-        } else {
-          try {
-            server = await startServer(
-              factory(
-                {
-                  host: commandOptions.host,
-                  port,
-                  recorderPath: commandOptions.recorder,
-                },
-                commandOptions,
-              ),
+        if (!shutdown.requested()) {
+          server = await startServer(
+            factory(
+              { host: commandOptions.host, port, recorderPath: commandOptions.recorder },
+              commandOptions,
+            ),
+          );
+        }
+        if (server && !shutdown.requested()) {
+          const formatted = formatJsonResult(server.manifest);
+          if (!formatted.ok) {
+            throw new Error("Unable to serialize server manifest.");
+          }
+          const payload = formatted.output;
+          if (commandOptions.readyFile) {
+            const contents = `${payload}\n`;
+            publishedReady = {
+              contents,
+              identity: await publish(commandOptions.readyFile, contents),
+            };
+          }
+          if (!shutdown.requested()) {
+            const written = await print(
+              options.json
+                ? payload
+                : renderServeText(server.manifest, commandOptions.showSecrets === true),
             );
-          } finally {
-            finishStartup();
-          }
-          if (shutdown.requested()) {
-            finishPublication();
-            await shutdown.wait();
-          } else {
-            let outputWritten = true;
-            try {
-              const formatted = formatJsonResult(server.manifest);
-              if (!formatted.ok) {
-                throw new Error("Unable to serialize server manifest.");
-              }
-              const payload = formatted.output;
-              if (commandOptions.readyFile) {
-                const readyContents = `${payload}\n`;
-                publishedReady = {
-                  contents: readyContents,
-                  identity: await publish(commandOptions.readyFile, readyContents),
-                };
-              }
-              if (shutdown.requested()) {
-                outputWritten = false;
-                finishPublication();
-                await shutdown.wait();
-              } else {
-                outputWritten = await print(
-                  options.json
-                    ? payload
-                    : renderServeText(server.manifest, commandOptions.showSecrets === true),
-                );
-                if (!outputWritten) {
-                  finishPublication();
-                  await close();
-                }
-              }
-            } finally {
-              finishPublication();
-            }
-            if (outputWritten && (shutdown.requested() || !commandOptions.once)) {
-              await shutdown.wait();
+            if (written && !commandOptions.once) {
+              await shutdown.wait;
             }
           }
         }
       } catch (error) {
-        actionFailed = true;
-        actionError = error;
+        errors.push(error);
       }
-      finishStartup();
-      finishPublication();
-      const cleanupErrors: unknown[] = [];
-      try {
-        await close();
-      } catch (error) {
-        if (!actionFailed || error !== actionError) {
-          cleanupErrors.push(error);
+
+      // Keep the lease and signal handlers until publication has settled and the server closes.
+      const lifecycleErrors: unknown[] = [];
+      if (commandOptions.readyFile && publishedReady) {
+        try {
+          await removeReady(
+            commandOptions.readyFile,
+            publishedReady.contents,
+            publishedReady.identity,
+          );
+        } catch (error) {
+          lifecycleErrors.push(error);
         }
+      }
+
+      try {
+        await server?.close();
+        await releaseReadyLease?.();
+      } catch (error) {
+        lifecycleErrors.push(error);
+      }
+      if (lifecycleErrors.length > 0) {
+        errors.push(combineLifecycleErrors(lifecycleErrors, "Crabline server shutdown failed."));
       }
       shutdown.dispose();
-      if (actionFailed || cleanupErrors.length > 0) {
-        throw combineLifecycleErrors(
-          actionFailed ? [actionError, ...cleanupErrors] : cleanupErrors,
-          "Crabline server lifecycle failed.",
-        );
+      if (errors.length > 0) {
+        throw combineLifecycleErrors(errors, "Crabline server lifecycle failed.");
       }
     });
 
@@ -871,67 +756,30 @@ export function createProgram(
   return program;
 }
 
-type ShutdownSignal = "SIGINT" | "SIGTERM";
-
-type SignalTarget = {
-  on(event: ShutdownSignal, listener: () => void): unknown;
-  removeListener(event: ShutdownSignal, listener: () => void): unknown;
-};
-
 function onceAsync(action: () => Promise<void>): () => Promise<void> {
   let result: Promise<void> | undefined;
   return () => (result ??= Promise.resolve().then(action));
 }
 
-export function waitForShutdown(
-  close: () => Promise<void>,
-  signalTarget: SignalTarget = process,
-): Promise<void> {
-  return installShutdownHandler(close, signalTarget).wait();
-}
-
-function installShutdownHandler(
-  close: () => Promise<void>,
-  signalTarget: SignalTarget = process,
-): {
-  dispose(): void;
-  requested(): boolean;
-  wait(): Promise<void>;
-} {
-  let shutdownPromise: Promise<void> | undefined;
-  let resolveWait: (() => void) | undefined;
-  let rejectWait: ((error: unknown) => void) | undefined;
-  const wait = new Promise<void>((resolve, reject) => {
-    resolveWait = resolve;
-    rejectWait = reject;
+function listenForShutdown() {
+  let requested = false;
+  let notify: (() => void) | undefined;
+  const wait = new Promise<void>((resolve) => {
+    notify = resolve;
   });
-  void wait.catch(() => undefined);
-  const removeListeners = () => {
-    signalTarget.removeListener("SIGINT", shutdown);
-    signalTarget.removeListener("SIGTERM", shutdown);
-  };
   const shutdown = () => {
-    if (shutdownPromise) {
-      return;
-    }
-    shutdownPromise = Promise.resolve().then(close);
-    void shutdownPromise.then(
-      () => {
-        removeListeners();
-        resolveWait?.();
-      },
-      (error: unknown) => {
-        removeListeners();
-        rejectWait?.(error);
-      },
-    );
+    requested = true;
+    notify?.();
   };
-  signalTarget.on("SIGINT", shutdown);
-  signalTarget.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
   return {
-    dispose: removeListeners,
-    requested: () => shutdownPromise !== undefined,
-    wait: () => wait,
+    wait,
+    requested: () => requested,
+    dispose() {
+      process.removeListener("SIGINT", shutdown);
+      process.removeListener("SIGTERM", shutdown);
+    },
   };
 }
 

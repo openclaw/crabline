@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { BUILTIN_ADAPTERS, ManifestSchema } from "../src/config/schema.js";
+import { CRABLINE_SERVER_CHANNELS } from "../src/servers/index.js";
 import { OPENCLAW_SUPPORT_CATALOG } from "../src/providers/catalog.js";
 
 type WebhookDefaults = { path: string; port: number };
@@ -86,6 +87,23 @@ describe("channel setup contracts", () => {
     }
   });
 
+  it("links every serve channel to its setup instructions", async () => {
+    const [readme, setup] = await Promise.all([
+      fs.readFile("README.md", "utf8"),
+      fs.readFile("docs/channel-setup.md", "utf8"),
+    ]);
+    const links = [...readme.matchAll(/^\| \[(\w+)\]\(docs\/channel-setup\.md#([\w-]+)\)/gmu)];
+    expect(links.map((match) => match[1]?.toLowerCase()).toSorted()).toEqual(
+      CRABLINE_SERVER_CHANNELS.toSorted(),
+    );
+    const headings = [...setup.matchAll(/^### ([\w ]+)$/gmu)].map((match) =>
+      match[1]?.toLowerCase().replaceAll(" ", "-"),
+    );
+    for (const [, , anchor] of links) {
+      expect(headings).toContain(anchor);
+    }
+  });
+
   it("documents native target and admin-ingress identifiers", async () => {
     const [readme, channelSetup] = await Promise.all([
       fs.readFile("README.md", "utf8"),
@@ -106,7 +124,7 @@ describe("channel setup contracts", () => {
     expect(channelSetup).toContain("`X-Crabline-Admin-Token`");
     const matrixSection = channelSetup.slice(
       channelSetup.indexOf("### Matrix"),
-      channelSetup.indexOf("Slack:"),
+      channelSetup.indexOf("### Slack"),
     );
     expect(matrixSection).toContain("`endpoints.adminInboundUrl`");
     expect(matrixSection).toContain("`adminToken`");

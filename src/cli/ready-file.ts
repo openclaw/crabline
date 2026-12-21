@@ -27,13 +27,7 @@ async function readReadyFileIdentity(filePath: string): Promise<ReadyFileIdentit
 }
 
 function sameReadyFileIdentity(left: ReadyFileIdentity, right: ReadyFileIdentity): boolean {
-  return (
-    left.birthtimeNs === right.birthtimeNs &&
-    left.ctimeNs === right.ctimeNs &&
-    left.dev === right.dev &&
-    left.ino === right.ino &&
-    left.size === right.size
-  );
+  return left.ctimeNs === right.ctimeNs && sameReadyFileObject(left, right);
 }
 
 function sameReadyFileObject(left: ReadyFileIdentity, right: ReadyFileIdentity): boolean {
@@ -49,34 +43,6 @@ function readyFileRecoveryError(errors: [unknown, ...unknown[]], message: string
   return new AggregateError(errors, message, { cause: errors[0] });
 }
 
-async function withReadyFileLock<T>(filePath: string, action: () => Promise<T>): Promise<T> {
-  const release = await acquireReadyFileLease(filePath);
-  let actionFailed = false;
-  let actionError: unknown;
-  let result: T | undefined;
-  try {
-    result = await action();
-  } catch (error) {
-    actionFailed = true;
-    actionError = error;
-  }
-  try {
-    await release();
-  } catch (releaseError) {
-    if (actionFailed) {
-      throw readyFileRecoveryError(
-        [actionError, releaseError],
-        `Ready-file action and lock release both failed for "${filePath}".`,
-      );
-    }
-    throw releaseError;
-  }
-  if (actionFailed) {
-    throw actionError;
-  }
-  return result as T;
-}
-
 export async function acquireReadyFileLease(filePath: string): Promise<() => Promise<void>> {
   await fs.mkdir(nodePath.dirname(filePath), { recursive: true });
   return await lock(filePath, {
@@ -90,31 +56,6 @@ export async function acquireReadyFileLease(filePath: string): Promise<() => Pro
     stale: READY_FILE_LEASE_STALE_MS,
     update: READY_FILE_LEASE_UPDATE_MS,
   });
-}
-
-export async function publishReadyFile(
-  filePath: string,
-  contents: string,
-): Promise<ReadyFileIdentity> {
-  let publishedIdentity: ReadyFileIdentity | undefined;
-  try {
-    return await withReadyFileLock(filePath, async () => {
-      publishedIdentity = await publishReadyFileUnlocked(filePath, contents);
-      return publishedIdentity;
-    });
-  } catch (error) {
-    if (publishedIdentity) {
-      try {
-        await removeReadyFileIfOwned(filePath, contents, publishedIdentity);
-      } catch (cleanupError) {
-        throw readyFileRecoveryError(
-          [error, cleanupError],
-          `Ready-file publication and compensation both failed for "${filePath}".`,
-        );
-      }
-    }
-    throw error;
-  }
 }
 
 export async function publishReadyFileUnlocked(
@@ -218,14 +159,4 @@ export async function removeReadyFileIfOwned(
       throw error;
     }
   }
-}
-
-export async function removeReadyFile(
-  filePath: string,
-  expectedContents: string,
-  expectedIdentity: ReadyFileIdentity,
-): Promise<void> {
-  await withReadyFileLock(filePath, async () => {
-    await removeReadyFileIfOwned(filePath, expectedContents, expectedIdentity);
-  });
 }

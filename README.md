@@ -2,40 +2,20 @@
 
 ![Crabline deterministic messaging-channel QA](assets/crabline-banner.svg)
 
-Deterministic local messaging-channel mocks for OpenClaw QA.
+Crabline tests messaging integrations locally without an OpenClaw dependency.
 
-`crabline` is config-driven, CI-friendly, and deliberately has no `openclaw`
-dependency. A fixture-level **local mock provider** is a Crabline adapter used
-directly by fixture commands. A **local provider server** is a separate process
-that the Crabline channel driver starts so a real OpenClaw channel plugin can
-exercise its normal provider protocol during deterministic QA.
+- For a fixture test, run `probe`, `send`, `roundtrip`, `agent`, or `watch` against a [built-in mock](#built-in-mock-channels) or a script bridge. Use `run` for a suite.
+- To test a real client, [start a local provider server](#local-provider-servers) and point the client at its API. The client uses its normal protocol.
+- To test model requests, start the [Google AI Ultra plan mock](#google-ai-ultra-plan-mock) from Node.js.
 
-## What It Provides
-
-- local mock providers for `discord`, `feishu`, `googlechat`, `imessage`,
-  `loopback`, `matrix`, `mattermost`, `msteams`, `slack`, `telegram`,
-  `whatsapp`, and `zalo`
-- a `script` bridge for channels that are still exercised by external commands
-- per-provider local webhook endpoints for inbound events
-- local provider servers for Crabline channel-driver tests for Discord,
-  Mattermost, Matrix, Signal, Slack, Telegram, WhatsApp, and Zalo
-- a standalone, credential-free Google AI Ultra plan OAuth and Gemini Interactions mock for local model QA
-- JSONL recorder files for deterministic wait/watch behavior
-- nonce-based `send`, `roundtrip`, `agent`, `probe`, `run`, `watch`, and
-  `doctor` commands
-- text output by default and stable `--json` output for automation
-
-Crabline local provider servers are not live-provider coverage and are not the
-fixture-level local mock provider feature. They let the real OpenClaw channel
-plugin run against a local provider-shaped API. Release lanes still need the
-`live` driver and real provider credentials.
+Use `--json` for automation and `doctor` to check configuration. Live coverage still requires the real provider and credentials.
 
 ## Install
 
+Use Node.js 22.13 or newer and the pnpm version pinned in `package.json`.
+
 ```bash
-pnpm install
-pnpm build
-pnpm verify
+pnpm install --frozen-lockfile
 ```
 
 Dependency updates observe a seven-day release-age policy. Runtime dependency
@@ -46,7 +26,7 @@ Node 22 while that runtime remains supported.
 The project retains pnpm 11 so its single-document lockfile remains readable
 by GitHub dependency graph and Dependabot tooling.
 
-Run locally:
+The install builds the CLI. To list the example fixtures and run a local roundtrip:
 
 ```bash
 pnpm dev fixtures --config fixtures/examples/crabline.example.yaml
@@ -71,8 +51,6 @@ The model mock is a standalone package API, not a Google Chat adapter, a
 `serve` channel, or live coverage. From a Crabline checkout:
 
 ```bash
-pnpm install --frozen-lockfile
-pnpm build
 node --input-type=module <<'JS'
 import { startGooglePlanServer } from "./dist/src/index.js";
 const server = await startGooglePlanServer({ tokenAudience: "google" });
@@ -194,14 +172,6 @@ content is rejected.
 
 ## Built-In Mock Channels
 
-All built-in mock providers support:
-
-- `probe`
-- `send`
-- `roundtrip`
-- `agent`
-- `watch`
-
 The built-in providers are:
 
 - `discord`
@@ -227,13 +197,38 @@ them only from sources you trust and review changes before use.
 
 ## Local Provider Servers
 
-`serve` starts local provider servers for real OpenClaw channel plugins. This is
-the preferred Crabline channel-driver path because the plugin still uses its
-normal provider protocol while the provider endpoint is local and
-deterministic. It does not use Crabline's fixture-level local mock provider.
+Start a provider on a loopback port and use the ready file to configure the client.
+In a source checkout, replace `crabline` with `pnpm dev`.
 
-Commands in this section use the installed-package form. In a source checkout,
-replace `crabline` with `pnpm dev`.
+```bash
+crabline --json serve telegram --ready-file .crabline/telegram-server.json
+```
+
+Keep the server running during the test. Send synthetic user messages to
+`endpoints.adminInboundUrl` with the manifest's `adminToken` in the
+`X-Crabline-Admin-Token` header. Use the provider's normal transport to receive
+them. Stop the server with SIGINT or SIGTERM. Crabline removes its ready file
+before closing the server and holds the lease until shutdown completes.
+For a startup check, `--once` prints the manifest and immediately shuts down.
+
+| Provider setup                                 | Client transport                          |
+| ---------------------------------------------- | ----------------------------------------- |
+| [Discord](docs/channel-setup.md#discord)       | REST v10, Gateway, and voice negotiation  |
+| [Mattermost](docs/channel-setup.md#mattermost) | REST and WebSocket events                 |
+| [Matrix](docs/channel-setup.md#matrix)         | Unencrypted Client-Server API and `/sync` |
+| [Signal](docs/channel-setup.md#signal)         | `signal-cli` JSON-RPC and SSE             |
+| [Slack](docs/channel-setup.md#slack)           | Web API and Events API                    |
+| [Telegram](docs/channel-setup.md#telegram)     | Bot API polling and webhooks              |
+| [WhatsApp](docs/channel-setup.md#whatsapp)     | Cloud API and Baileys WebSocket           |
+| [Zalo](docs/channel-setup.md#zalo-server)      | Bot API polling and webhooks              |
+
+[Feishu](docs/channel-setup.md#feishu-programmatic) is available through
+`startFeishuServer` in Node.js. It has no `serve` command.
+
+### Credentials and readiness
+
+Keep the JSON manifest private. Both `--json` and `--show-secrets` print
+credentials to stdout. Use the default text output for shared logs.
 
 `serve` never accepts credential values in command-line arguments. Set
 `CRABLINE_ACCESS_TOKEN`, `CRABLINE_ADMIN_TOKEN`, `CRABLINE_BOT_TOKEN`, or
@@ -293,282 +288,6 @@ lock identities omit device numbers so containers that mount the same inode
 under different device IDs still coordinate. Otherwise, Unix writers coordinate
 through the OS account's `~/.cache/crabline/locks/server-recorder` namespace.
 
-Feishu (programmatic):
-
-```ts
-import { readFile } from "node:fs/promises";
-import { startFeishuServer } from "@openclaw/crabline";
-
-const server = await startFeishuServer({
-  tls: {
-    key: await readFile("fixtures/server-key.pem"),
-    cert: await readFile("fixtures/server-cert.pem"),
-  },
-  recorderPath: ".crabline/feishu-events.jsonl",
-});
-// Configure the client with server.manifest and its fixture CA before startup.
-// Close the client first, then await server.close().
-```
-
-The native subset supports tenant tokens, bot identity, authenticated WebSocket
-discovery, protobuf events and ping/pong, fragmented UTF-8 events, SDK ACKs,
-and REST message creation/replies for text, localized posts, and static cards.
-Each event and all its fragments go to one randomly selected connected client,
-reserving one ACK slot on that client.
-Credentials are generated per server unless supplied. The manifest contains
-credentials; keep it private. TLS is opt-in and the default bind is loopback.
-See [Feishu setup](docs/channel-setup.md#feishu-programmatic) for admin ingress,
-resource limits, and receipt semantics. This starter is a library API; the CLI
-server catalog and OpenClaw bridge do not register Feishu.
-
-Discord:
-
-```bash
-crabline --json serve discord --ready-file .crabline/discord-server.json
-```
-
-The manifest contains both bot identities and tokens, fixture guild/text/voice
-IDs, the REST API root, Gateway metadata and WebSocket endpoints, the voice
-endpoint and test-only CA, authenticated admin ingress, and recorder path. The
-server implements the Discord REST v10 and Gateway subset used by the real
-OpenClaw Discord plugin: bot identity, `/gateway/bot`, JSON Gateway
-HELLO/IDENTIFY/READY/heartbeat/resume, DM and guild channels, message lifecycle
-and replies, reactions, threads, retrievable multipart attachments, typing,
-basic guild/member lookups, application command registration, and authenticated
-voice-state plus TLS WebSocket/UDP voice negotiation. Admin ingress turns an
-injected user message into a normal `MESSAGE_CREATE` Gateway dispatch. Trust the
-voice CA only in the isolated test client process.
-
-Replies include the current immediate parent message, without recursively
-embedding earlier replies. Each parent retains its `message_reference` for
-explicit lookup; deleted parents return `referenced_message: null`.
-
-This local provider server is separate from the fixture-level Discord local
-mock provider listed under Built-In Mock Channels. The fixture adapter models
-Discord interactions directly for Crabline commands; the server lets a real
-Discord client exercise provider-native REST and Gateway boundaries.
-
-The supported Gateway is v10 JSON with one shard. Transport compression, voice
-media encryption/streaming, interactions, audit logs, and Discord's distributed
-permission and rate-limit systems are outside the current subset.
-
-Mattermost:
-
-```bash
-crabline --json serve mattermost --ready-file .crabline/mattermost-server.json
-```
-
-The JSON manifest contains:
-
-- `baseUrl`: OpenClaw `channels.mattermost.baseUrl` / `MATTERMOST_URL`
-- `botToken`: OpenClaw `channels.mattermost.botToken` / `MATTERMOST_BOT_TOKEN`
-- `webhookToken` / `MATTERMOST_TOKEN`: verifies native outgoing webhook posts
-- `endpoints.websocketUrl`: native Mattermost WebSocket endpoint
-- `adminToken`: send this as the `X-Crabline-Admin-Token` header when posting
-  test user messages
-- `endpoints.adminInboundUrl`: authenticated POST endpoint for inbound messages
-- `recorderPath`: JSONL file of local provider API/admin traffic
-
-The server implements a Mattermost API subset for text DM and channel
-roundtrips, including REST authentication/status codes, WebSocket
-authentication and `hello`, sequenced events, typing, and post
-create/edit/delete events. Admin ingress is only the test control plane;
-injected messages require native 26-character lowercase channel/user IDs and
-are delivered to clients as channel-scoped native `posted` events. Optional
-`channelName` and `channelDisplayName` values populate the native event fields.
-`POST /api/v4/posts` requires a JSON media type.
-
-Matrix:
-
-```bash
-crabline --json serve matrix --ready-file .crabline/matrix-server.json
-```
-
-The JSON manifest contains:
-
-- `baseUrl`: OpenClaw `channels.matrix.homeserver`
-- `accessToken`: OpenClaw `channels.matrix.accessToken`
-- `botUserId`: OpenClaw `channels.matrix.userId`
-- `endpoints.clientApiRoot`: Matrix Client-Server API root
-- `adminToken`: send this as the `X-Crabline-Admin-Token` header when posting
-  test user messages
-- `endpoints.adminInboundUrl`: authenticated POST control endpoint for inbound
-  messages
-- `recorderPath`: JSONL file of local provider API/admin traffic
-
-The server implements an unencrypted Matrix Client-Server API subset including
-`whoami`, filters, push rules, joined rooms and members, room state, `/sync`,
-room event sends, typing, and read receipts. Admin ingress is only the test
-control plane; injected messages are delivered to clients as native
-`m.room.message` events through `/sync`. Optional `roomName` sets newly created
-room state, `direct: true` publishes `m.direct` account data, and `threadId`
-accepts the raw Matrix root event ID used in the native thread relation.
-State-event reads return the same stored content advertised through `/sync`,
-including `m.room.create`, room names, and membership.
-
-Slack:
-
-```bash
-crabline --json serve slack --ready-file .crabline/slack-server.json
-```
-
-The JSON manifest contains:
-
-- `endpoints.apiRoot`: set OpenClaw's Slack API override / `SLACK_API_URL` to
-  this value
-- `botToken`: set OpenClaw `channels.slack.botToken` to this value
-- `signingSecret`: set OpenClaw `channels.slack.signingSecret` to this value
-- `adminToken`: send this as the `X-Crabline-Admin-Token` header when posting
-  test user messages
-- `endpoints.adminInboundUrl`: authenticated POST endpoint for Events API-shaped
-  test user messages
-- `endpoints.eventsUrl`: local Slack Events API endpoint
-- `recorderPath`: JSONL file of local provider API/admin traffic
-
-The admin token is generated randomly unless `adminToken` is supplied through
-the credential ingress above. Implemented Slack Web API endpoints include `auth.test`,
-`chat.postMessage`, `conversations.open`, `conversations.info`,
-`conversations.history`, and `conversations.replies`.
-
-Signal:
-
-```bash
-crabline --json serve signal --ready-file .crabline/signal-server.json
-```
-
-The JSON manifest contains:
-
-- `endpoints.apiRoot`: `signal-cli daemon --http`-compatible API root
-- `account`: mock Signal account served by the daemon
-- `adminToken`: send this as the `X-Crabline-Admin-Token` header when posting
-  test user messages
-- `endpoints.adminInboundUrl`: authenticated POST endpoint for inbound messages
-- `endpoints.eventsUrl`: `signal-cli` SSE receive endpoint
-- `endpoints.rpcUrl`: `signal-cli` JSON-RPC endpoint
-- `recorderPath`: JSONL file of local provider API/admin traffic
-
-The server implements the HTTP surface exposed by `signal-cli daemon --http`:
-`check`, `events`, and the JSON-RPC methods needed for text sends, typing,
-receipts, and reactions. Admin ingress injects text-only receive events. It does
-not replace the `signal-cli` client or pretend to be Signal's public service.
-Malformed HTTP request targets receive HTTP 400, and the server continues
-accepting subsequent requests.
-
-Telegram:
-
-```bash
-crabline --json serve telegram --ready-file .crabline/telegram-server.json
-```
-
-The JSON manifest contains:
-
-- `endpoints.apiRoot`: set OpenClaw `channels.telegram.apiRoot` to this value
-- `botToken`: set OpenClaw `channels.telegram.botToken` to this value
-- `adminToken`: send this as the `X-Crabline-Admin-Token` header when posting
-  test user messages
-- `endpoints.adminInboundUrl`: authenticated POST endpoint for test user
-  messages; OpenClaw reads them through Telegram `getUpdates`
-- `recorderPath`: JSONL file of local provider API/admin traffic
-
-The admin token is generated randomly unless `adminToken` is supplied through
-the credential ingress above. The inbound endpoint rejects requests without
-the matching admin header (or `Authorization: Bearer <token>`).
-
-Implemented Telegram Bot API endpoints include `getMe`, `sendMessage`,
-`sendPhoto`, `sendDocument`, `sendVideo`, `sendAudio`, `sendAnimation`, `editMessageText`,
-`deleteMessage`, `setMessageReaction`, `createForumTopic`, `editForumTopic`,
-`pinChatMessage`, `unpinChatMessage`, `getUpdates`, `deleteWebhook`,
-`setWebhook`, `setMyCommands`, `deleteMyCommands`, `sendChatAction`, and
-`answerCallbackQuery`. Webhook secrets use Telegram's 1-256 character
-letter/digit/underscore/hyphen alphabet. Text and caption fields enforce native
-string types and 4,096/1,024 UTF-16 limits, entity metadata is retained, and
-`@username` method targets resolve to numeric `Chat.id` values.
-
-WhatsApp:
-
-```bash
-crabline --json serve whatsapp --ready-file .crabline/whatsapp-server.json
-```
-
-The JSON manifest contains:
-
-- `endpoints.apiRoot`: versioned WhatsApp Graph API root
-- `endpoints.phoneNumberUrl`: provider-native phone-number resource
-- `endpoints.baileysWebSocketUrl`: Baileys-compatible WebSocket URL for
-  `waWebSocketUrl`, including the local provider access token query parameter
-- `accessToken`: bearer token for local provider requests
-- `adminToken`: send this as the `X-Crabline-Admin-Token` header when posting
-  test user messages
-- `selfJid`: canonical local authenticated WhatsApp user JID; legacy `@c.us`
-  input is normalized to `@s.whatsapp.net`
-- `env.CLOUD_API_ACCESS_TOKEN`: same value as `accessToken`
-- `env.CLOUD_API_VERSION`: Graph API version used by the local server
-- `env.WA_BASE_URL`: local Graph API origin
-- `env.WA_PHONE_NUMBER_ID`: local sender phone-number resource ID
-- `endpoints.adminInboundUrl`: authenticated POST endpoint for test user
-  messages using the WhatsApp Business webhook payload shape
-- `endpoints.messagesUrl`: provider-native Cloud API message and status endpoint
-- `recorderPath`: JSONL file of local provider API/admin traffic and Baileys
-  WebSocket stanzas
-
-Pass `endpoints.baileysWebSocketUrl` to Baileys as `waWebSocketUrl` when a
-runtime needs to connect through the local provider. Cloud API-compatible
-clients can send text messages through
-`POST /v25.0/<phone-number-id>/messages` with a bearer token. The local server completes
-the Baileys Noise handshake, serves bootstrap/device/prekey queries, and records
-encrypted outbound WebSocket stanzas. Direct `msg` and `pkmsg` text sends are
-also recorded as normalized accepted-send evidence for the OpenClaw bridge.
-Group outbound uses sender-key `skmsg` encryption and is outside this supported
-subset, so OpenClaw Crabline outbound targets are direct users only. Group
-inbound injection remains supported. The WebSocket endpoint rejects clients
-that do not present the access token embedded in the manifest URL. The admin
-token is generated randomly unless `adminToken` is supplied through the
-credential ingress above.
-
-OpenClaw bridge callers should post injected user messages with the
-`providerUrl`, `providerHeaders`, and `providerBody` returned by
-`createOpenClawCrablineInbound()`.
-
-Zalo:
-
-```bash
-crabline --json serve zalo --ready-file .crabline/zalo-server.json
-```
-
-The JSON manifest contains:
-
-- `endpoints.apiRoot`: trusted `ZALO_API_URL`
-- `botToken`: OpenClaw `channels.zalo.botToken` / `ZALO_BOT_TOKEN`
-- `botId`: local Zalo bot identity
-- `adminToken`: send this as the `X-Crabline-Admin-Token` header when posting
-  test user messages
-- `endpoints.adminInboundUrl`: authenticated POST control endpoint for inbound
-  messages
-- `recorderPath`: JSONL file of local provider API/admin traffic
-
-The server implements the Zalo Bot API subset used by OpenClaw: `getMe`,
-single-update long polling through `getUpdates`, `sendMessage`, `sendPhoto`,
-`sendChatAction`, and webhook registration, inspection, and deletion. These Bot
-API methods accept GET query parameters or POST requests. Admin
-ingress injects a native Zalo update into the active polling or webhook
-transport. Webhook delivery posts the native `{ event_name, message }` update
-directly. OpenClaw-specific endpoint, config, and target mapping remain in the
-isolated bridge. Programmatic `startZaloServer()` callers can tune the retained
-polling queue with `maxPendingInboundEvents` and `maxPendingInboundBytes`; the
-byte limit defaults to 64 MiB.
-
-The admin ingress accepts JSON like:
-
-```json
-{
-  "chatId": "6ede9afa66b88fe6d6a9",
-  "chatType": "PRIVATE",
-  "senderId": "6ede9afa66b88fe6d6a9",
-  "senderName": "Alice",
-  "text": "user nonce-123"
-}
-```
-
 ## Target IDs
 
 Built-in providers accept native channel identifiers. Crabline does not add
@@ -626,7 +345,7 @@ preserved.
 
 ## Webhooks
 
-Each built-in provider starts a local webhook during `probe`, `waitForInbound`,
+Each built-in mock starts a local webhook during `probe`, `waitForInbound`,
 or `watch`. Webhook requests can use the provider's native event shape, or this
 simple JSON shape with native thread ids:
 
