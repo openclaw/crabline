@@ -87,7 +87,7 @@ describe("channel setup contracts", () => {
     }
   });
 
-  it("links every serve channel to its setup instructions", async () => {
+  it("links every serve channel and resolves all setup guide anchors", async () => {
     const [readme, setup] = await Promise.all([
       fs.readFile("README.md", "utf8"),
       fs.readFile("docs/channel-setup.md", "utf8"),
@@ -96,29 +96,29 @@ describe("channel setup contracts", () => {
     expect(links.map((match) => match[1]?.toLowerCase()).toSorted()).toEqual(
       CRABLINE_SERVER_CHANNELS.toSorted(),
     );
-    const headings = [...setup.matchAll(/^### ([\w ]+)$/gmu)].map((match) =>
-      match[1]?.toLowerCase().replaceAll(" ", "-"),
+    const headings = [...setup.matchAll(/^#{2,3} (.+)$/gmu)].map((match) =>
+      match[1]?.toLowerCase().replaceAll(/[()]/gu, "").replaceAll(" ", "-"),
     );
-    for (const [, , anchor] of links) {
+    const anchors = [...readme.matchAll(/\]\(docs\/channel-setup\.md#([\w-]+)\)/gu)].map(
+      (match) => match[1],
+    );
+    expect(anchors).toContain("target-ids");
+    expect(anchors).toContain("webhook-payload");
+    for (const anchor of anchors) {
       expect(headings).toContain(anchor);
     }
   });
 
   it("documents native target and admin-ingress identifiers", async () => {
-    const [readme, channelSetup] = await Promise.all([
-      fs.readFile("README.md", "utf8"),
-      fs.readFile("docs/channel-setup.md", "utf8"),
-    ]);
-
-    for (const document of [readme, channelSetup]) {
-      expect(document).toContain("`U1234567890`");
-      expect(document).toContain("`iMessage;-;chat-guid`");
-      expect(document).toContain("`$eventid:matrix.org`");
-      expect(document).toContain("contain 5-32 letters");
-      expect(document).toContain("do not support `threadId` targets");
-      expect(document).toContain("exactly 26 lowercase alphanumeric");
-      expect(document).toContain("`a:opaque-conversation-id`");
-    }
+    const channelSetup = await fs.readFile("docs/channel-setup.md", "utf8");
+    const targets = channelSetup.split("## Target IDs")[1]?.split("\n## ")[0];
+    expect(targets).toContain("`U1234567890`");
+    expect(targets).toContain("`iMessage;-;chat-guid`");
+    expect(targets).toContain("`$eventid:matrix.org`");
+    expect(targets).toContain("contain 5-32 letters");
+    expect(targets).toContain("do not support `threadId` targets");
+    expect(targets).toContain("exactly 26 lowercase alphanumeric");
+    expect(targets).toContain("`a:opaque-conversation-id`");
     expect(channelSetup).toContain("optional `senderName`, `roomName`, `direct`, and `threadId`");
     expect(channelSetup).toContain("`/crabline/zalo/inbound`");
     expect(channelSetup).toContain("`X-Crabline-Admin-Token`");

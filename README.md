@@ -107,9 +107,9 @@ That enforces formatting, typecheck, type-aware lint, and Vitest coverage.
 CI runs the full gate on Node 22 and the runtime tests on Node 24. Workflow
 validation uses Go 1.26 or newer, with Go 1.27.5 pinned in `tools/go.mod`.
 
-The Release workflow supports a manual `dry_run: true` on `main`. Set
-`tag_name` to the current package version with a `v` prefix (for example,
-`v0.1.29`). This verifies and packs the selected commit, checks its version and
+The Release workflow supports a manual `dry_run: true` on `main`. For
+`tag_name`, prefix the version in `package.json` with `v`. The dry run
+verifies and packs the selected commit, checks its version and
 changelog, and uploads the package artifact without publishing to npm or
 creating a GitHub release. Normal releases require an existing matching stable, SSH-signed annotated tag
 authorized by `.github/release-allowed-signers`. The workflow verifies the tag
@@ -307,86 +307,33 @@ target:
   threadId: "1700000000.000100"
 ```
 
-Examples:
+See [target IDs by provider](docs/channel-setup.md#target-ids) for native formats,
+thread rules and OpenClaw QA targets. WhatsApp uses different IDs for Cloud API
+fixtures and the OpenClaw bridge.
 
-- Slack conversations: `C1234567890`, `G1234567890`, or `D1234567890`
-- Slack direct sends may also target user IDs such as `U1234567890` or
-  `W1234567890`
-- Slack threads: `1700000000.000100`
-- Telegram chats: `-1001234567890` or `@channelusername`
-- Telegram topics: `42`
-- Telegram username targets require `@`, contain 5-32 letters, digits, or
-  underscores, and normalize to lowercase. Numeric chat IDs must be nonzero and
-  have an absolute value no greater than `2^52 - 1`.
 - Built-in WhatsApp Cloud API users: digits-only `wa_id` values such as
   `15551234567`
 - Built-in WhatsApp Cloud API fixtures do not support `threadId` targets.
 - OpenClaw WhatsApp bridge users: `15551234567@s.whatsapp.net`
   (legacy `15551234567@c.us` inputs are accepted and canonicalized)
 - OpenClaw WhatsApp bridge groups: `120363001234567890@g.us`
-- Discord channels and threads: Discord snowflake ids such as
-  `123456789012345678`
-- iMessage recipients: E.164 phone numbers such as `+15551234567`, email
-  addresses such as `user@example.com`, or chat GUIDs such as
-  `iMessage;-;chat-guid` and `SMS;+;chat-guid`
-- Matrix rooms: scoped IDs such as `!abcdef:matrix.org` or Matrix v12
-  domainless room IDs; thread IDs are raw root event IDs such as
-  `$eventid:matrix.org`
-- Mattermost channels, users, and root posts: exactly 26 lowercase alphanumeric
-  characters, such as `abcdefghijklmnopqrstuvwx12`
-- Microsoft Teams: non-empty opaque Bot Connector `conversation.id` values such
-  as `a:opaque-conversation-id` or `19:conversation@thread.v2`
-- Zalo users, OAs, and chats: non-whitespace provider IDs such as `user-1` or
-  `group-1`
-
-Scoped Matrix room, event, and historical user IDs must contain well-formed
-Unicode. Unpaired UTF-16 surrogates are rejected; valid astral characters are
-preserved.
 
 ## Webhooks
 
-Each built-in mock starts a local webhook during `probe`, `waitForInbound`,
-or `watch`. Webhook requests can use the provider's native event shape, or this
-simple JSON shape with native thread ids:
-
-```json
-{
-  "id": "slack-inbound-1",
-  "threadId": "C1234567890",
-  "text": "reply nonce-123",
-  "author": "assistant"
-}
-```
-
-Nested message payloads are also accepted:
-
-```json
-{
-  "message": {
-    "id": "slack-inbound-1",
-    "threadId": "C1234567890",
-    "text": "reply nonce-123"
-  }
-}
-```
-
-Malformed webhooks return `400`, and non-JSON requests return `415`.
+For webhook-backed mocks, `probe`, `waitForInbound` and `watch` start a local
+listener. The [default paths and ports](docs/channel-setup.md#built-in-local-mocks)
+and [webhook examples](docs/channel-setup.md#webhook-payload) are in the setup guide.
 Configured webhook paths must be canonical URL pathnames without normalization,
 query, or fragment ambiguity.
 
 ## Evidence Flow
 
-`send` records an outbound user event in the provider recorder. For `roundtrip`
-and `agent` modes, the local mock also records a deterministic assistant reply:
+`send` records an outbound user event. For a local Telegram `roundtrip`, the
+mock also records an assistant reply prefixed with `[telegram mock]`. Set
+`target.behavior` to `sink` to wait for an external reply instead.
 
-```text
-[telegram mock] hello nonce-123
-```
-
-`waitForInbound` reads the recorder until it finds a matching non-user event.
-`watch` streams matching recorder events. This gives CI channel coverage without
-live service latency, external credentials, webhooks exposed to the internet, or
-provider SDK state.
+`waitForInbound` reads inbound events for the target and applies the fixture's
+author filter. `watch` streams inbound events for the target.
 
 Recorder files remain JSONL. Individual events use one object per line; an
 accepted multi-message webhook is committed as one versioned batch object so
