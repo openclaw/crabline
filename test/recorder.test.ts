@@ -25,6 +25,7 @@ import {
   readWindowsDirectorySecuritySnapshot,
   type WindowsAclRunner,
 } from "../src/platform/windows-acl.js";
+import { readBufferAt, syncRecorderPathAncestry } from "../src/platform/recorder-file.js";
 import { isManagedRecorderDirectory } from "../src/platform/recorder-directory.js";
 import {
   appendRecordedInbound,
@@ -121,6 +122,37 @@ function interceptRecorderWrites(
 }
 
 describe("recorder", () => {
+  it("reads only available bytes when the recorder ends mid-window", async () => {
+    const recorderPath = await createRecorderPath();
+    await writeFile(recorderPath, "first\nsecond");
+    const handle = await open(recorderPath, "r");
+    try {
+      expect(await readBufferAt(handle, 16, 6)).toEqual(Buffer.from("second"));
+      expect(await readBufferAt(handle, 16, 12)).toHaveLength(0);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "syncs up through the parent of the first new directory",
+    async () => {
+      const root = path.resolve("existing");
+      const first = path.join(root, "new");
+      const nested = path.join(first, "nested");
+      const file = path.join(nested, "events.jsonl");
+      const synced: string[] = [];
+      const sync = async (directory: string) => {
+        synced.push(directory);
+      };
+      await syncRecorderPathAncestry(file, first, sync);
+      expect(synced).toEqual([nested, first, root]);
+      synced.length = 0;
+      await syncRecorderPathAncestry(file, undefined, sync);
+      expect(synced).toEqual([nested]);
+    },
+  );
+
   it("returns an empty list for a missing recorder file", async () => {
     const filePath = await createRecorderPath();
     await expect(readRecordedInbound(filePath)).resolves.toEqual([]);
@@ -711,20 +743,33 @@ describe("recorder", () => {
     expect(options.env.CRABLINE_PRIVATE_DIRECTORY_PATH).toBe(path.resolve(directoryPath));
   });
 
-  it("rejects Windows security snapshots whose outer path resolves to another handle", async () => {
-    const replacementIdentity = "10:00000000000000000000000000000015";
-
-    await expect(
-      readWindowsDirectorySecuritySnapshot(
-        String.raw`C:\Temp\crabline-recorder-locks`,
-        async () =>
-          `${stableWindowsDirectoryIdentity}\r\n${replacementIdentity}\r\ndescriptor-base64`,
-        String.raw`C:\Windows`,
-      ),
-    ).rejects.toThrow(
-      "Could not read the Windows directory security descriptor through a stable no-follow handle",
-    );
-  });
+  it.each([
+    [
+      readWindowsDirectorySecuritySnapshot,
+      "Could not read the Windows directory security descriptor",
+    ],
+    [
+      readWindowsDirectoryNamespaceSecuritySnapshot,
+      "Could not validate the Windows directory namespace",
+    ],
+  ] as const)(
+    "rejects inconsistent handles and extra snapshot fields in %s",
+    async (read, message) => {
+      const replacement = "10:00000000000000000000000000000015";
+      for (const output of [
+        `${stableWindowsDirectoryIdentity}\r\n${replacement}\r\ndescriptor-base64`,
+        `${stableWindowsDirectoryIdentity}\r\n${stableWindowsDirectoryIdentity}\r\ndescriptor-base64\r\nextra`,
+      ]) {
+        await expect(
+          read(
+            String.raw`C:\Temp\crabline-recorder-locks`,
+            async () => output,
+            String.raw`C:\Windows`,
+          ),
+        ).rejects.toThrow(message);
+      }
+    },
+  );
 
   it("matches managed Windows recorder directories case-insensitively", () => {
     expect(isManagedRecorderDirectory(path.resolve("ARTIFACTS", "CRABLINE"), "win32")).toBe(true);

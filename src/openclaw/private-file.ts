@@ -1,18 +1,21 @@
-import { execFile, spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { constants as fsConstants, readFileSync, type BigIntStats } from "node:fs";
+import { constants as fsConstants, type BigIntStats } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { readNativeProcessIdentity } from "../platform/process-identity.js";
 import {
-  applyOwnerOnlyWindowsDirectoryAcl as applyOwnerOnlyWindowsDirectoryAclByHandle,
+  applyOwnerOnlyWindowsDirectoryAcl,
+  runWindowsAclCommand,
+  runWindowsAclScript,
+  type WindowsAclRunner,
   createOwnerOnlyWindowsDirectoryAncestry as createOwnerOnlyWindowsDirectoryAncestryByHandle,
 } from "../platform/windows-acl.js";
 
 const execFileAsync = promisify(execFile);
-const WINDOWS_ACL_COMMAND_TIMEOUT_MS = 15_000;
 
 const WINDOWS_CREATE_OWNER_ONLY_FILE_SCRIPT = String.raw`
 $ErrorActionPreference = "Stop"
@@ -449,55 +452,18 @@ foreach ($rule in $rules) {
 }
 `;
 
-export type WindowsAclRunner = (
-  command: string,
-  args: string[],
-  options: {
-    env: NodeJS.ProcessEnv;
-    killSignal: NodeJS.Signals;
-    timeout: number;
-    windowsHide: boolean;
-  },
-) => Promise<string>;
-
-const runWindowsAclCommand: WindowsAclRunner = async (command, args, options) => {
-  const result = await execFileAsync(command, args, { ...options, encoding: "utf8" });
-  return result.stdout;
-};
-
-export function resolveWindowsPowerShellPath(systemRoot: string | null | undefined): string {
-  const normalizedRoot = systemRoot?.trim() ? path.win32.normalize(systemRoot.trim()) : undefined;
-  if (!normalizedRoot || !/^[A-Za-z]:\\/.test(normalizedRoot)) {
-    throw new Error("SystemRoot must be an absolute local Windows path.");
-  }
-  return path.win32.join(normalizedRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-}
-
 export async function createOwnerOnlyWindowsFile(
   filePath: string,
   run: WindowsAclRunner = runWindowsAclCommand,
   systemRoot: string | null | undefined = process.env.SystemRoot,
 ): Promise<FileIdentity> {
   try {
-    const powershellPath = resolveWindowsPowerShellPath(systemRoot);
-    const output = await run(
-      powershellPath,
-      [
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        WINDOWS_CREATE_OWNER_ONLY_FILE_SCRIPT,
-      ],
-      {
-        env: {
-          ...process.env,
-          CRABLINE_PRIVATE_FILE_PATH: path.resolve(filePath),
-        },
-        killSignal: "SIGKILL",
-        timeout: WINDOWS_ACL_COMMAND_TIMEOUT_MS,
-        windowsHide: true,
-      },
+    const output = await runWindowsAclScript(
+      WINDOWS_CREATE_OWNER_ONLY_FILE_SCRIPT,
+      "file",
+      filePath,
+      run,
+      systemRoot,
     );
     const match = /^(\d+):(\d+)$/u.exec(output.trim());
     if (!match) {
@@ -517,14 +483,6 @@ export async function createOwnerOnlyWindowsFile(
       { cause: error },
     );
   }
-}
-
-export async function applyOwnerOnlyWindowsDirectoryAcl(
-  directoryPath: string,
-  run: WindowsAclRunner = runWindowsAclCommand,
-  systemRoot: string | null | undefined = process.env.SystemRoot,
-): Promise<void> {
-  await applyOwnerOnlyWindowsDirectoryAclByHandle(directoryPath, run, systemRoot);
 }
 
 export async function createOwnerOnlyWindowsDirectoryAncestry(
@@ -548,25 +506,12 @@ export async function verifyOwnerOnlyWindowsDirectoryAcl(
   systemRoot: string | null | undefined = process.env.SystemRoot,
 ): Promise<void> {
   try {
-    const powershellPath = resolveWindowsPowerShellPath(systemRoot);
-    await run(
-      powershellPath,
-      [
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        WINDOWS_VERIFY_OWNER_ONLY_DIRECTORY_ACL_SCRIPT,
-      ],
-      {
-        env: {
-          ...process.env,
-          CRABLINE_PRIVATE_DIRECTORY_PATH: path.resolve(directoryPath),
-        },
-        killSignal: "SIGKILL",
-        timeout: WINDOWS_ACL_COMMAND_TIMEOUT_MS,
-        windowsHide: true,
-      },
+    await runWindowsAclScript(
+      WINDOWS_VERIFY_OWNER_ONLY_DIRECTORY_ACL_SCRIPT,
+      "directory",
+      directoryPath,
+      run,
+      systemRoot,
     );
   } catch (error) {
     throw new Error("Private mutation parent must have an owner-only protected Windows ACL.", {
@@ -581,25 +526,12 @@ export async function verifyOwnerOnlyWindowsFileAcl(
   systemRoot: string | null | undefined = process.env.SystemRoot,
 ): Promise<void> {
   try {
-    const powershellPath = resolveWindowsPowerShellPath(systemRoot);
-    await run(
-      powershellPath,
-      [
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        WINDOWS_VERIFY_OWNER_ONLY_FILE_ACL_SCRIPT,
-      ],
-      {
-        env: {
-          ...process.env,
-          CRABLINE_PRIVATE_FILE_PATH: path.resolve(filePath),
-        },
-        killSignal: "SIGKILL",
-        timeout: WINDOWS_ACL_COMMAND_TIMEOUT_MS,
-        windowsHide: true,
-      },
+    await runWindowsAclScript(
+      WINDOWS_VERIFY_OWNER_ONLY_FILE_ACL_SCRIPT,
+      "file",
+      filePath,
+      run,
+      systemRoot,
     );
   } catch (error) {
     throw new Error("Private mutation claim must have an owner-only protected Windows ACL.", {
@@ -614,25 +546,12 @@ export async function verifySafeWindowsDirectoryEntryParent(
   systemRoot: string | null | undefined = process.env.SystemRoot,
 ): Promise<void> {
   try {
-    const powershellPath = resolveWindowsPowerShellPath(systemRoot);
-    await run(
-      powershellPath,
-      [
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        WINDOWS_VERIFY_SAFE_DIRECTORY_ENTRY_PARENT_SCRIPT,
-      ],
-      {
-        env: {
-          ...process.env,
-          CRABLINE_PRIVATE_DIRECTORY_PATH: path.resolve(directoryPath),
-        },
-        killSignal: "SIGKILL",
-        timeout: WINDOWS_ACL_COMMAND_TIMEOUT_MS,
-        windowsHide: true,
-      },
+    await runWindowsAclScript(
+      WINDOWS_VERIFY_SAFE_DIRECTORY_ENTRY_PARENT_SCRIPT,
+      "directory",
+      directoryPath,
+      run,
+      systemRoot,
     );
   } catch (error) {
     throw new Error("Private mutation boundary has a replaceable Windows ancestor.", {
@@ -647,25 +566,12 @@ export async function verifySafeWindowsDirectoryMutationBoundary(
   systemRoot: string | null | undefined = process.env.SystemRoot,
 ): Promise<void> {
   try {
-    const powershellPath = resolveWindowsPowerShellPath(systemRoot);
-    await run(
-      powershellPath,
-      [
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        WINDOWS_VERIFY_SAFE_DIRECTORY_MUTATION_BOUNDARY_SCRIPT,
-      ],
-      {
-        env: {
-          ...process.env,
-          CRABLINE_PRIVATE_DIRECTORY_PATH: path.resolve(directoryPath),
-        },
-        killSignal: "SIGKILL",
-        timeout: WINDOWS_ACL_COMMAND_TIMEOUT_MS,
-        windowsHide: true,
-      },
+    await runWindowsAclScript(
+      WINDOWS_VERIFY_SAFE_DIRECTORY_MUTATION_BOUNDARY_SCRIPT,
+      "directory",
+      directoryPath,
+      run,
+      systemRoot,
     );
   } catch (error) {
     throw new Error("Private mutation ancestry has an unsafe Windows ACL.", {
@@ -1462,113 +1368,14 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-function processIdentityFromLinuxStat(value: string, bootId: string): string | null {
-  const normalizedBootId = bootId.trim();
-  if (!/^[0-9a-f-]{16,64}$/iu.test(normalizedBootId)) {
-    return null;
-  }
-  const commandEnd = value.lastIndexOf(") ");
-  if (commandEnd < 0) {
-    return null;
-  }
-  const fields = value
-    .slice(commandEnd + 2)
-    .trim()
-    .split(/\s+/u);
-  const startTicks = fields[19];
-  return startTicks && /^\d+$/u.test(startTicks) ? `linux:${normalizedBootId}:${startTicks}` : null;
-}
-
-function processIdentityFromDarwin(processDetails: string, bootTime: string): string | null {
-  const bootMatch = /\bsec = (\d+), usec = (\d+)\b/u.exec(bootTime);
-  const launchMatch =
-    /^Launch Time:\s*(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})\.(\d{3,6}) ([+-])(\d{2})(\d{2})$/mu.exec(
-      processDetails,
-    );
-  if (!bootMatch || !launchMatch) {
-    return null;
-  }
-  const [, year, month, day, hour, minute, second, fraction, sign, offsetHour, offsetMinute] =
-    launchMatch as RegExpExecArray &
-      [string, string, string, string, string, string, string, string, string, string, string];
-  const offsetMs =
-    (Number(offsetHour) * 60 + Number(offsetMinute)) * 60_000 * (sign === "+" ? 1 : -1);
-  const fractionMicros = Number(fraction.padEnd(6, "0"));
-  const utcMilliseconds =
-    Date.UTC(
-      Number(year),
-      Number(month) - 1,
-      Number(day),
-      Number(hour),
-      Number(minute),
-      Number(second),
-      Math.floor(fractionMicros / 1_000),
-    ) - offsetMs;
-  if (!Number.isSafeInteger(utcMilliseconds) || utcMilliseconds <= 0) {
-    return null;
-  }
-  const startedAtMicros = BigInt(utcMilliseconds) * 1_000n + BigInt(fractionMicros % 1_000);
-  return `darwin:${bootMatch[1]}.${bootMatch[2]}:us:${startedAtMicros}`;
-}
-
-function getProcessIdentity(pid: number): string | null {
-  if (!Number.isSafeInteger(pid) || pid <= 0) {
-    return null;
-  }
-  if (process.platform === "linux") {
-    try {
-      return processIdentityFromLinuxStat(
-        readFileSync(`/proc/${pid}/stat`, "utf8"),
-        readFileSync("/proc/sys/kernel/random/boot_id", "utf8"),
-      );
-    } catch {
-      return null;
-    }
-  }
-  if (process.platform === "darwin") {
-    const options = {
-      encoding: "utf8" as const,
-      env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
-      maxBuffer: 512 * 1024,
-      timeout: 3_000,
-    };
-    const bootTime = spawnSync("/usr/sbin/sysctl", ["-n", "kern.boottime"], options);
-    const processDetails = spawnSync("/usr/bin/vmmap", ["-summary", String(pid)], options);
-    return bootTime.status === 0 && processDetails.status === 0
-      ? processIdentityFromDarwin(processDetails.stdout, bootTime.stdout)
-      : null;
-  }
-  if (process.platform !== "win32") {
-    return null;
-  }
-  let powershellPath: string;
-  try {
-    powershellPath = resolveWindowsPowerShellPath(process.env.SystemRoot);
-  } catch {
-    return null;
-  }
-  const result = spawnSync(
-    powershellPath,
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().Ticks.ToString()`,
-    ],
-    { encoding: "utf8", timeout: 1_000, windowsHide: true },
-  );
-  const ticks = result.status === 0 ? result.stdout.trim() : "";
-  return /^\d+$/u.test(ticks) ? `windows:${ticks}` : null;
-}
-
 let cachedCurrentProcessIdentity: string | null | undefined;
 
 function defaultPrivateMutationClaimRuntime(): PrivateMutationClaimRuntime {
   if (cachedCurrentProcessIdentity === undefined) {
-    cachedCurrentProcessIdentity = getProcessIdentity(process.pid);
+    cachedCurrentProcessIdentity = readNativeProcessIdentity(process.pid);
   }
   return {
-    getProcessIdentity,
+    getProcessIdentity: readNativeProcessIdentity,
     isProcessAlive,
     ownerId: randomUUID(),
     pid: process.pid,

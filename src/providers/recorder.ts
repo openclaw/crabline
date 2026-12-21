@@ -4,6 +4,7 @@ import { userInfo } from "node:os";
 import path from "node:path";
 import { lock } from "proper-lockfile";
 import { createProcessOwnedLockFileSystem } from "../platform/process-owned-lock.js";
+import { readBufferAt, syncRecorderPathAncestry } from "../platform/recorder-file.js";
 import { isManagedRecorderDirectory } from "../platform/recorder-directory.js";
 import {
   createOwnerOnlyWindowsDirectory,
@@ -17,7 +18,7 @@ import {
 } from "../platform/windows-lock-root.js";
 import type { InboundEnvelope } from "./types.js";
 
-export type RecordableInboundEnvelope = InboundEnvelope & {
+type RecordableInboundEnvelope = InboundEnvelope & {
   recordedDirection?: "inbound" | "outbound";
 };
 
@@ -269,25 +270,6 @@ function resetIncrementalReadState(state: IncrementalReadState): void {
   state.pending = Buffer.alloc(0);
 }
 
-async function readBufferAt(
-  handle: Awaited<ReturnType<typeof open>>,
-  length: number,
-  position: number,
-): Promise<Buffer> {
-  const buffer = Buffer.alloc(length);
-  let bytesRead = 0;
-
-  while (bytesRead < length) {
-    const result = await handle.read(buffer, bytesRead, length - bytesRead, position + bytesRead);
-    if (result.bytesRead === 0) {
-      break;
-    }
-    bytesRead += result.bytesRead;
-  }
-
-  return buffer.subarray(0, bytesRead);
-}
-
 function consumeRecordedChunk(
   state: IncrementalReadState,
   chunk: Buffer,
@@ -484,51 +466,12 @@ async function appendRecorderData(
   }
 }
 
-async function syncParentDirectory(filePath: string): Promise<void> {
-  if (process.platform === "win32") {
-    return;
-  }
-  const directory = await open(path.dirname(filePath), "r");
+async function syncDirectory(directoryPath: string): Promise<void> {
+  const directory = await open(directoryPath, "r");
   try {
     await directory.sync();
   } finally {
     await directory.close();
-  }
-}
-
-async function syncRecorderPathAncestry(
-  filePath: string,
-  firstCreatedDirectory?: string,
-): Promise<void> {
-  if (process.platform === "win32") {
-    return;
-  }
-  const resolvedFilePath = path.resolve(filePath);
-  let currentPath = resolvedFilePath;
-  const syncThroughPath =
-    firstCreatedDirectory === undefined ? undefined : path.resolve(firstCreatedDirectory);
-  for (;;) {
-    const directoryPath = path.dirname(currentPath);
-    const mandatory = syncThroughPath !== undefined || currentPath === resolvedFilePath;
-    try {
-      await syncParentDirectory(currentPath);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (!mandatory && (code === "EACCES" || code === "EPERM")) {
-        return;
-      }
-      throw error;
-    }
-    if (syncThroughPath === undefined) {
-      return;
-    }
-    if (currentPath === syncThroughPath) {
-      return;
-    }
-    if (path.dirname(directoryPath) === directoryPath) {
-      return;
-    }
-    currentPath = directoryPath;
   }
 }
 
@@ -645,7 +588,7 @@ async function appendCommittedLine(
     if (durable) {
       const firstCreatedPath =
         firstCreatedDirectory ?? (opened.created ? publicationPath : undefined);
-      await syncRecorderPathAncestry(publicationPath, firstCreatedPath);
+      await syncRecorderPathAncestry(publicationPath, firstCreatedPath, syncDirectory);
     }
   } catch (error) {
     operationError = published ? new ProviderRecorderCommittedError(logicalPath, error) : error;

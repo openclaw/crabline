@@ -14,6 +14,7 @@ import {
   readWindowsDirectorySecuritySnapshot,
   type WindowsDirectorySecuritySnapshot,
 } from "../platform/windows-acl.js";
+import { readBufferAt, syncRecorderPathAncestry } from "../platform/recorder-file.js";
 import { isManagedRecorderDirectory } from "../platform/recorder-directory.js";
 import {
   secureCachedWindowsLockRoot,
@@ -92,23 +93,6 @@ const RECORDER_LOCK_DIRECTORY_ENV = "CRABLINE_RECORDER_LOCK_DIR";
 const RECORDER_PATH_ATTEMPTS = 3;
 const RECORDER_ROTATION_ATTEMPTS = 3;
 const TAIL_SCAN_CHUNK_BYTES = 64 * 1024;
-
-async function readBufferAt(
-  file: Awaited<ReturnType<typeof open>>,
-  length: number,
-  position: number,
-): Promise<Buffer> {
-  const buffer = Buffer.alloc(length);
-  let bytesRead = 0;
-  while (bytesRead < length) {
-    const result = await file.read(buffer, bytesRead, length - bytesRead, position + bytesRead);
-    if (result.bytesRead === 0) {
-      break;
-    }
-    bytesRead += result.bytesRead;
-  }
-  return buffer.subarray(0, bytesRead);
-}
 
 async function appendRecorderText(
   file: Awaited<ReturnType<typeof open>>,
@@ -256,9 +240,6 @@ async function truncateRecorderFile(
 }
 
 async function syncDirectory(directoryPath: string): Promise<void> {
-  if (process.platform === "win32") {
-    return;
-  }
   const directory = await open(directoryPath, "r");
   let syncError: unknown;
   try {
@@ -280,42 +261,6 @@ async function syncDirectory(directoryPath: string): Promise<void> {
   }
   if (closeError !== undefined) {
     throw closeError;
-  }
-}
-
-async function syncRecorderPathAncestry(
-  filePath: string,
-  firstCreatedDirectory?: string,
-): Promise<void> {
-  if (process.platform === "win32") {
-    return;
-  }
-  const resolvedFilePath = path.resolve(filePath);
-  let currentPath = resolvedFilePath;
-  const syncThroughPath =
-    firstCreatedDirectory === undefined ? undefined : path.resolve(firstCreatedDirectory);
-  for (;;) {
-    const directoryPath = path.dirname(currentPath);
-    const mandatory = syncThroughPath !== undefined || currentPath === resolvedFilePath;
-    try {
-      await syncDirectory(directoryPath);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (!mandatory && (code === "EACCES" || code === "EPERM")) {
-        return;
-      }
-      throw error;
-    }
-    if (syncThroughPath === undefined) {
-      return;
-    }
-    if (currentPath === syncThroughPath) {
-      return;
-    }
-    if (path.dirname(directoryPath) === directoryPath) {
-      return;
-    }
-    currentPath = directoryPath;
   }
 }
 
@@ -1299,7 +1244,11 @@ async function appendRecorderAttempt(params: {
             } else {
               const firstCreatedPath =
                 params.createdDirectory ?? (opened.created ? params.publicationPath : undefined);
-              await syncRecorderPathAncestry(params.publicationPath, firstCreatedPath);
+              await syncRecorderPathAncestry(
+                params.publicationPath,
+                firstCreatedPath,
+                syncDirectory,
+              );
               if (
                 !(await recorderPathHasIdentity(params.publicationPath, identity)) ||
                 (await resolveRecorderPath(params.logicalPath)) !== params.publicationPath
