@@ -298,44 +298,75 @@ export function writeFetchResponseHeaders(response: ServerResponse, fetchRespons
   }
 }
 
+export function trackResponseBody(fetchResponse: Response) {
+  const reader = fetchResponse.body?.getReader();
+  let cancelled = false;
+  let stopping = false;
+  let rejectStopped: (reason: Error) => void;
+  const stopped = new Promise<never>((_, reject) => {
+    rejectStopped = reject;
+  });
+  // A disconnect can precede the first read. Keep its error for the delivery race.
+  void stopped.catch(() => undefined);
+
+  function cancelBody(reason: Error) {
+    if (reader && !cancelled) {
+      cancelled = true;
+      void reader.cancel(reason).catch(() => undefined);
+    }
+  }
+
+  function stop(error: Error) {
+    if (stopping) {
+      return;
+    }
+    stopping = true;
+    cancelBody(error);
+    rejectStopped(error);
+  }
+
+  return { reader, cancelBody, stop, stopped };
+}
+
+export async function finishResponse(
+  response: ServerResponse,
+  stopped: Promise<never>,
+  body?: Buffer,
+): Promise<void> {
+  let onFinish: (() => void) | undefined;
+  const finished = new Promise<void>((resolve) => {
+    onFinish = resolve;
+    response.once("finish", resolve);
+  });
+  try {
+    if (body === undefined) {
+      response.end();
+    } else {
+      response.end(body);
+    }
+    await Promise.race([finished, stopped]);
+  } finally {
+    if (onFinish) {
+      response.off("finish", onFinish);
+    }
+  }
+}
+
 export async function writeResponse(
   response: ServerResponse,
   fetchResponse: Response,
   maxBytes = DEFAULT_MAX_RESPONSE_BODY_BYTES,
 ): Promise<void> {
   requirePositiveSafeInteger(maxBytes, "maxResponseBodyBytes");
-  const reader = fetchResponse.body?.getReader();
-  let cancellation: Promise<void> | undefined;
-  let rejectStopped!: (error: Error) => void;
-  let stoppedError: Error | undefined;
-  const stopped = new Promise<never>((_, reject) => {
-    rejectStopped = reject;
-  });
-  void stopped.catch(() => {});
-
-  const cancelBody = (reason: Error) => {
-    if (!reader || cancellation) {
-      return;
-    }
-    cancellation = reader.cancel(reason).catch(() => {});
-  };
-  const stop = (error: Error) => {
-    if (stoppedError) {
-      return;
-    }
-    stoppedError = error;
-    cancelBody(error);
-    rejectStopped(error);
-  };
+  const { reader, cancelBody, stop, stopped } = trackResponseBody(fetchResponse);
   const onClose = () => {
     if (!response.writableFinished) {
       stop(new Error("HTTP response closed before delivery completed."));
     }
   };
-  const onError = (error: Error) => stop(error);
   const onRequestAborted = () => stop(new Error("HTTP response request was aborted."));
   response.once("close", onClose);
-  response.once("error", onError);
+  response.once("error", stop);
   response.req?.once("aborted", onRequestAborted);
 
   try {
@@ -352,17 +383,7 @@ export async function writeResponse(
       cancelBody(new Error("HEAD response body is not transferred."));
       response.statusCode = fetchResponse.status;
       writeFetchResponseHeaders(response, fetchResponse);
-      let onFinish!: () => void;
-      const finished = new Promise<void>((resolve) => {
-        onFinish = resolve;
-        response.once("finish", onFinish);
-      });
-      try {
-        response.end();
-        await Promise.race([finished, stopped]);
-      } finally {
-        response.off("finish", onFinish);
-      }
+      await finishResponse(response, stopped);
       return;
     }
 
@@ -388,23 +409,13 @@ export async function writeResponse(
     const body = Buffer.concat(chunks, bodyLength);
     response.statusCode = fetchResponse.status;
     writeFetchResponseHeaders(response, fetchResponse);
-    let onFinish!: () => void;
-    const finished = new Promise<void>((resolve) => {
-      onFinish = resolve;
-      response.once("finish", onFinish);
-    });
-    try {
-      response.end(body);
-      await Promise.race([finished, stopped]);
-    } finally {
-      response.off("finish", onFinish);
-    }
+    await finishResponse(response, stopped, body);
   } catch (error) {
     cancelBody(error instanceof Error ? error : new Error(String(error)));
     throw error;
   } finally {
     response.off("close", onClose);
-    response.off("error", onError);
+    response.off("error", stop);
     response.req?.off("aborted", onRequestAborted);
   }
 }
@@ -550,7 +561,7 @@ function requirePositiveSafeInteger(value: number, name: string): number {
   return value;
 }
 
-export function readString(value: unknown): string | undefined {
+function readString(value: unknown): string | undefined {
   if (typeof value === "string" && value.length > 0) {
     return value;
   }

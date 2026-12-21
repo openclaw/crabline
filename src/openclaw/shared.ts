@@ -47,7 +47,7 @@ export type OpenClawCrablineConversation = {
   kind: "direct" | "group";
 };
 
-export type OpenClawCrablineInboundAttachment = {
+type OpenClawCrablineInboundAttachment = {
   contentBase64?: string | undefined;
   fileName?: string | undefined;
   id: string;
@@ -406,15 +406,6 @@ export function readNonBlankString(value: unknown): string | undefined {
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function readInteger(value: unknown): number | undefined {
-  const stringValue = readString(value);
-  if (!stringValue || !/^-?\d+$/u.test(stringValue)) {
-    return undefined;
-  }
-  const parsed = Number(stringValue);
-  return Number.isSafeInteger(parsed) ? parsed : undefined;
 }
 
 export function parseQaTarget(target: string): ParsedQaTarget {

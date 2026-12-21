@@ -17,9 +17,13 @@ import {
   readTrimmedString,
   RequestBodyTooLargeError,
   startHttpJsonServer,
-  type ServerRequestEvent,
 } from "./http.js";
-import { createServerRecorder, type ServerRecorder, type ServerEventObserver } from "./recorder.js";
+import {
+  createServerRecorder,
+  type RecorderEvent,
+  type ServerRecorder,
+  type ServerEventObserver,
+} from "./recorder.js";
 import { closeWebSocketServer } from "./websocket.js";
 import { startDiscordVoiceServer, type DiscordVoiceSession } from "./discord-voice.js";
 
@@ -149,8 +153,6 @@ type DiscordServerState = {
   voiceSessions: Map<string, DiscordVoiceSession>;
   invalidateVoiceSession?: (sessionId: string) => void;
 };
-
-type DiscordRecorderEvent = ServerRequestEvent & { accepted?: boolean };
 
 export type DiscordServerManifest = {
   adminToken: string;
@@ -999,7 +1001,7 @@ function recordGatewayEvent(state: DiscordServerState, body: unknown, accepted: 
     path: "/gateway",
     query: {},
     type: "api",
-  } as DiscordRecorderEvent);
+  });
 }
 
 function readyPayload(state: DiscordServerState, sessionId: string, user: DiscordUser) {
@@ -1811,7 +1813,7 @@ async function handleRequest(params: {
     if (!isJsonObject(body)) {
       throw new InvalidJsonBodyError(undefined, "Request body must be a JSON object.");
     }
-    const event: DiscordRecorderEvent = {
+    const event: RecorderEvent = {
       at: new Date().toISOString(),
       body,
       method,
@@ -1836,7 +1838,7 @@ async function handleRequest(params: {
     method === "GET" || method === "DELETE"
       ? {}
       : await parseDiscordRequestBody(params.request, params.state);
-  const event: DiscordRecorderEvent = {
+  const event: RecorderEvent = {
     at: new Date().toISOString(),
     ...(isJsonObject(body) && Object.keys(body).length > 0 ? { body } : {}),
     method,

@@ -16,10 +16,10 @@ import {
   readTrimmedString,
   RequestBodyTooLargeError,
   startHttpJsonServer,
-  type ServerRequestEvent,
 } from "./http.js";
 import {
   createServerRecorder,
+  type RecorderEvent,
   type ServerRecorder,
   ServerRecorderCommittedError,
   type ServerEventObserver,
@@ -130,8 +130,7 @@ type WhatsAppAdminInboundResult = {
   webhook?: Record<string, unknown> | undefined;
 };
 
-type WhatsAppRecorderEvent = ServerRequestEvent & {
-  accepted?: boolean | undefined;
+type WhatsAppRecorderEvent = RecorderEvent & {
   message?: WhatsAppBaileysMessage | undefined;
 };
 
@@ -177,10 +176,6 @@ function graphAuthError(): Response {
     message: "Invalid OAuth access token.",
     status: 401,
   });
-}
-
-async function appendEvent(state: WhatsAppServerState, event: WhatsAppRecorderEvent) {
-  await state.recorder.record(event);
 }
 
 function requireWhatsAppChatJid(value: unknown): string | Response {
@@ -809,7 +804,7 @@ async function handleRequest(params: { request: IncomingMessage; state: WhatsApp
       event.message = result.message;
     }
     try {
-      await appendEvent(params.state, event);
+      await params.state.recorder.record(event);
     } catch (error) {
       if (!(error instanceof ServerRecorderCommittedError)) {
         preparedDelivery?.cancel();
@@ -864,7 +859,7 @@ async function handleRequest(params: { request: IncomingMessage; state: WhatsApp
   }
   if (url.pathname === phoneNumberPath && params.request.method === "GET") {
     const body = queryRecord(url);
-    await appendEvent(params.state, {
+    await params.state.recorder.record({
       accepted: true,
       at: new Date().toISOString(),
       body,
@@ -908,13 +903,13 @@ async function handleRequest(params: { request: IncomingMessage; state: WhatsApp
       if (!(prepared instanceof Response)) {
         response = prepared.commit();
         event.accepted = true;
-        await appendEvent(params.state, event);
+        await params.state.recorder.record(event);
         return response;
       }
       response = prepared;
     }
     event.accepted ??= false;
-    await appendEvent(params.state, event);
+    await params.state.recorder.record(event);
     return response;
   }
   drainRequestBody(params.request);
@@ -1011,7 +1006,7 @@ export async function startWhatsAppServer(
   )}/ws/chat?access_token=${encodeURIComponent(state.accessToken)}`;
   const baileysWebSocketOptions = {
     accessToken: state.accessToken,
-    appendEvent: (event: ServerRequestEvent) => appendEvent(state, event),
+    appendEvent: state.recorder.record,
     httpServer: httpServer.server,
     maxPendingInboundMessages,
     messageAcceptanceTimeoutMs: params.messageAcceptanceTimeoutMs,

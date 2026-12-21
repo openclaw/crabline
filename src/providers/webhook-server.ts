@@ -1,11 +1,14 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { requirePositiveLimit } from "../servers/limits.js";
 import { isCanonicalHttpPath } from "../core/http-path.js";
 import {
   advertisedHostForBindAddress,
   assertLoopbackBindAddress,
   closeServer,
   drainRequestBody,
+  finishResponse,
   formatUrlHost,
+  trackResponseBody,
   writeFetchResponseHeaders,
 } from "../servers/http.js";
 
@@ -21,13 +24,6 @@ const MAX_NODE_TIMER_DELAY_MS = 2_147_483_647;
 class RequestBodyTooLargeError extends Error {}
 class RequestBodyTimeoutError extends Error {}
 class ResponseDeliveryClosedError extends Error {}
-
-function requirePositiveSafeInteger(value: number, name: string): number {
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new Error(`${name} must be a positive safe integer.`);
-  }
-  return value;
-}
 
 function requireTimerDelay(value: number, name: string): number {
   if (!Number.isSafeInteger(value) || value <= 0 || value > MAX_NODE_TIMER_DELAY_MS) {
@@ -188,37 +184,14 @@ async function writeFetchResponse(
   response.statusCode = fetchResponse.status;
   writeFetchResponseHeaders(response, fetchResponse);
 
-  const reader = fetchResponse.body?.getReader();
-  let cancellation: Promise<void> | undefined;
-  let rejectStopped!: (error: Error) => void;
-  let stoppedError: Error | undefined;
-  const stopped = new Promise<never>((_, reject) => {
-    rejectStopped = reject;
-  });
-  void stopped.catch(() => {});
-
-  const cancelBody = (reason: Error) => {
-    if (!reader || cancellation) {
-      return;
-    }
-    cancellation = reader.cancel(reason).catch(() => {});
-  };
-  const stop = (error: Error) => {
-    if (stoppedError) {
-      return;
-    }
-    stoppedError = error;
-    cancelBody(error);
-    rejectStopped(error);
-  };
+  const { reader, cancelBody, stop, stopped } = trackResponseBody(fetchResponse);
   const onClose = () => {
     if (!response.writableFinished) {
       stop(new ResponseDeliveryClosedError("Webhook response delivery closed before completion."));
     }
   };
-  const onError = (error: Error) => stop(error);
   response.once("close", onClose);
-  response.once("error", onError);
+  response.once("error", stop);
 
   try {
     if (
@@ -251,23 +224,13 @@ async function writeFetchResponse(
       }
     }
 
-    let onFinish!: () => void;
-    const finished = new Promise<void>((resolve) => {
-      onFinish = resolve;
-      response.once("finish", onFinish);
-    });
-    try {
-      response.end();
-      await Promise.race([finished, stopped]);
-    } finally {
-      response.off("finish", onFinish);
-    }
+    await finishResponse(response, stopped);
   } catch (error) {
     cancelBody(error instanceof Error ? error : new Error(String(error)));
     throw error;
   } finally {
     response.off("close", onClose);
-    response.off("error", onError);
+    response.off("error", stop);
   }
 }
 
@@ -300,7 +263,7 @@ export async function startWebhookServer(params: {
     throw new Error("Webhook path must be a canonical URL pathname.");
   }
   const methods = new Set(params.methods ?? ["POST"]);
-  const maxBodyBytes = requirePositiveSafeInteger(
+  const maxBodyBytes = requirePositiveLimit(
     params.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
     "Webhook maxBodyBytes",
   );

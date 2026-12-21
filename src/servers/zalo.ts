@@ -21,10 +21,14 @@ import {
   RequestBodyTooLargeError,
   startHttpJsonServer,
   type HttpJsonHandlerResult,
-  type ServerRequestEvent,
 } from "./http.js";
-import { createServerRecorder, type ServerEventObserver, type ServerRecorder } from "./recorder.js";
-import { resolveMaxPendingInboundEvents } from "./pending-events.js";
+import {
+  createServerRecorder,
+  type ServerEventObserver,
+  type RecorderEvent,
+  type ServerRecorder,
+} from "./recorder.js";
+import { resolveMaxPendingInboundEvents, resolvePositiveLimit } from "./limits.js";
 import {
   postWebhookRequest,
   validateWebhookTarget,
@@ -39,10 +43,6 @@ const MAX_ACTIVE_ZALO_WEBHOOK_VALIDATIONS = 8;
 const MAX_ZALO_REDACTION_DEPTH = 32;
 const MAX_WEBHOOK_DELIVERY_TIMEOUT_MS = 30_000;
 const MAX_ZALO_WEBHOOK_SECRET_BYTES = 256;
-
-type ZaloServerEvent = ServerRequestEvent & {
-  accepted?: boolean | undefined;
-};
 
 type ZaloMessage = {
   chat: { chat_type: ZaloChatType; id: string };
@@ -141,10 +141,6 @@ export type StartZaloServerParams = {
   maxPendingInboundEvents?: number | undefined;
   webhookDeliveryTimeoutMs?: number | undefined;
 };
-
-async function appendEvent(state: ZaloServerState, event: ZaloServerEvent): Promise<void> {
-  await state.recorder.record(event);
-}
 
 function zaloOk(result?: unknown): Response {
   return jsonResponse(result === undefined ? { ok: true } : { ok: true, result });
@@ -313,16 +309,6 @@ function webhookDeliveryTimeoutMs(value: number | undefined): number {
     return DEFAULT_WEBHOOK_DELIVERY_TIMEOUT_MS;
   }
   return Math.max(1, Math.min(Math.floor(value), MAX_WEBHOOK_DELIVERY_TIMEOUT_MS));
-}
-
-function maxPendingInboundBytes(value: number | undefined): number {
-  if (value === undefined) {
-    return DEFAULT_MAX_PENDING_INBOUND_BYTES;
-  }
-  if (!Number.isSafeInteger(value) || value < 1) {
-    throw new Error("maxPendingInboundBytes must be a positive safe integer.");
-  }
-  return value;
 }
 
 async function validateWebhookUrl(
@@ -789,7 +775,7 @@ async function handleAdminInbound(
       state.pendingInboundAdmissions -= 1;
       admissionPending = false;
     }
-    await appendEvent(state, {
+    await state.recorder.record({
       at: new Date().toISOString(),
       body: redactParams(body),
       method: request.method ?? "POST",
@@ -831,7 +817,7 @@ async function handleZaloMethod(
     return zaloError("Bad Request: can't parse JSON object", 400);
   }
   const body = requestParams(url, parsedBody);
-  const event: ZaloServerEvent = {
+  const event: RecorderEvent = {
     at: new Date().toISOString(),
     ...(Object.keys(body).length > 0 ? { body: redactParams(body) } : {}),
     method: request.method ?? "GET",
@@ -847,7 +833,7 @@ async function handleZaloMethod(
     const sendResponse = error ?? zaloOk({ date: Date.now(), message_id: messageId(state) });
     event.accepted = sendResponse.ok;
     try {
-      await appendEvent(state, event);
+      await state.recorder.record(event);
     } catch (appendError) {
       if (!event.accepted) {
         throw appendError;
@@ -864,12 +850,12 @@ async function handleZaloMethod(
       id: state.botId,
     });
     event.accepted = getMeResponse.ok;
-    await appendEvent(state, event);
+    await state.recorder.record(event);
     return getMeResponse;
   }
 
   if (method !== "setWebhook") {
-    await appendEvent(state, event);
+    await state.recorder.record(event);
   }
   if (method === "getUpdates") {
     if (state.webhook?.url || state.webhookTransitionPending) {
@@ -896,7 +882,7 @@ async function handleZaloMethod(
       if (isJsonObject(event.body) && "url" in event.body) {
         event.body.url = "<redacted>";
       }
-      await appendEvent(state, event);
+      await state.recorder.record(event);
       return result;
     };
     const webhookUrl = requireParam(body, "url");
@@ -944,7 +930,7 @@ async function handleZaloMethod(
       if (state.reservedUpdateOrders.size > 0) {
         return await reject(zaloError("Polling deliveries are still in progress", 409));
       }
-      await appendEvent(state, event);
+      await state.recorder.record(event);
       if (state.pendingRequest) {
         settlePendingUpdate(state, state.pendingRequest, { kind: "conflict" });
       }
@@ -984,7 +970,11 @@ export async function startZaloServer(
       (isLoopbackHost(host) ? "crabline-zalo-bot-token" : randomBytes(32).toString("base64url")),
     closing: false,
     inboundAdmission: Promise.resolve(),
-    maxPendingInboundBytes: maxPendingInboundBytes(params.maxPendingInboundBytes),
+    maxPendingInboundBytes: resolvePositiveLimit(
+      params.maxPendingInboundBytes,
+      "maxPendingInboundBytes",
+      DEFAULT_MAX_PENDING_INBOUND_BYTES,
+    ),
     maxPendingInboundEvents: resolveMaxPendingInboundEvents(params.maxPendingInboundEvents),
     nextMessage: 1,
     nextUpdateOrder: 1,
