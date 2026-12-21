@@ -426,11 +426,6 @@ The server still returns provider-native authentication, JSON error, and basic
 rate-limit headers for its supported routes.
 Malformed Gateway upgrade URLs return HTTP 400 and close only that connection.
 
-This is not the fixture-level Discord local mock. The fixture adapter's
-interactions webhook remains available to Crabline fixture commands; the
-Discord provider server exists so the real OpenClaw Discord plugin can use
-normal REST and Gateway transports without contacting Discord.
-
 ### Mattermost
 
 Start the server:
@@ -520,7 +515,7 @@ recorder filesystem; lock identities omit device numbers so containers that
 mount the same inode under different device IDs still coordinate. Otherwise,
 Unix writers use `~/.cache/crabline/locks/server-recorder`.
 
-Slack:
+### Slack
 
 ```bash
 crabline --json serve slack --ready-file .crabline/slack-server.json
@@ -588,7 +583,7 @@ use native user IDs beginning with `U` or `W`; Crabline opens the corresponding
 DM conversation before posting. Admin inbound still requires a conversation ID
 beginning with `C`, `D`, or `G` plus a sender user ID beginning with `U` or `W`.
 
-Signal:
+### Signal
 
 ```bash
 crabline --json serve signal --ready-file .crabline/signal-server.json
@@ -623,7 +618,7 @@ mapping live in Crabline's OpenClaw bridge, outside the provider server.
 Signal rejects malformed or disallowed `Host` headers with HTTP 400, including
 IPv6 zone IDs such as `[::1%lo0]`. The server continues handling later requests.
 
-Telegram:
+### Telegram
 
 ```bash
 crabline --json serve telegram --ready-file .crabline/telegram-server.json
@@ -675,7 +670,7 @@ Unknown, invalid, or cross-chat/thread targets return HTTP 400 without consuming
 message or update IDs. The OpenClaw bridge forwards its optional `replyToId`
 to this field. Message history lasts for the provider-server process.
 
-WhatsApp:
+### WhatsApp
 
 ```bash
 crabline --json serve whatsapp --ready-file .crabline/whatsapp-server.json
