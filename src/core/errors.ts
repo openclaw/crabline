@@ -1,15 +1,6 @@
 import { EXIT_CODES, type ExitCode } from "./exit-codes.js";
 
-export type FailureKind =
-  | "config"
-  | "auth"
-  | "connectivity"
-  | "outbound"
-  | "inbound"
-  | "timeout"
-  | "assertion";
-
-const KIND_TO_EXIT: Record<FailureKind, ExitCode> = {
+const KIND_TO_EXIT = {
   config: EXIT_CODES.CONFIG,
   auth: EXIT_CODES.AUTH,
   connectivity: EXIT_CODES.CONNECTIVITY,
@@ -17,7 +8,13 @@ const KIND_TO_EXIT: Record<FailureKind, ExitCode> = {
   inbound: EXIT_CODES.INBOUND,
   timeout: EXIT_CODES.TIMEOUT,
   assertion: EXIT_CODES.ASSERTION,
-};
+} as const;
+
+export type FailureKind = keyof typeof KIND_TO_EXIT;
+
+export function failureExitCode(kind: FailureKind | undefined): ExitCode {
+  return kind ? KIND_TO_EXIT[kind] : EXIT_CODES.FAILURE;
+}
 
 export class CrablineError extends Error {
   readonly exitCode: ExitCode;
@@ -35,7 +32,7 @@ export class CrablineError extends Error {
     this.exitCode =
       options?.exitCode === EXIT_CODES.SUCCESS
         ? EXIT_CODES.FAILURE
-        : (options?.exitCode ?? (options?.kind ? KIND_TO_EXIT[options.kind] : EXIT_CODES.FAILURE));
+        : (options?.exitCode ?? failureExitCode(options?.kind));
   }
 }
 

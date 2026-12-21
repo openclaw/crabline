@@ -39,14 +39,24 @@ const withAllCapabilities = (value: ManifestDefinition): ManifestDefinition => (
   ...value,
   providers: {
     mock: {
-      adapter: value.providers.mock!.adapter,
+      ...value.providers.mock!,
       capabilities: ["probe", "send", "roundtrip", "agent"],
-      env: value.providers.mock!.env,
-      platform: value.providers.mock!.platform,
-      status: value.providers.mock!.status,
     },
   },
 });
+
+const providerDefaults: ProviderAdapter = {
+  id: "mock",
+  platform: "loopback",
+  status: "ready",
+  supports: ["probe", "send", "roundtrip", "agent"],
+  normalizeTarget(target) {
+    return { id: target.id, metadata: target.metadata };
+  },
+  probe: async () => ({ details: [], healthy: true }),
+  send: async () => ({ accepted: true, messageId: "sent", threadId: "thread" }),
+  waitForInbound: async () => null,
+};
 
 const buildRegistry = (provider: ProviderAdapter): Registry => ({
   catalog: OPENCLAW_SUPPORT_CATALOG,
@@ -57,41 +67,20 @@ const buildRegistry = (provider: ProviderAdapter): Registry => ({
 
 describe("run behavior", () => {
   it("throws for unknown fixtures", async () => {
-    const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
-      supports: ["probe", "send"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
-      send: async () => ({ accepted: true, messageId: "1", threadId: "1" }),
-      waitForInbound: async () => null,
-    };
-
     await expect(
       runFixtureCommand({
         fixtureId: "missing",
         manifest,
         manifestPath: "/tmp/crabline.yaml",
-        registry: buildRegistry(provider),
+        registry: buildRegistry(providerDefaults),
       }),
     ).rejects.toThrow(/Unknown fixture/);
   });
 
   it("returns config failures for unsupported modes and missing env after cleanup", async () => {
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
+      ...providerDefaults,
       supports: ["probe"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
-      send: async () => ({ accepted: true, messageId: "1", threadId: "1" }),
-      waitForInbound: async () => null,
       cleanup: async () => {
         throw new Error("preflight cleanup exploded");
       },
@@ -124,108 +113,43 @@ describe("run behavior", () => {
     expect(missingEnv.diagnostics).toContain("cleanup failed: preflight cleanup exploded");
   });
 
-  it("rejects an invalid inbound regex before sending", async () => {
-    let sendCalls = 0;
-    const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
-      supports: ["probe", "send", "roundtrip", "agent"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
-      send: async () => {
-        sendCalls += 1;
-        return { accepted: true, messageId: "1", threadId: "1" };
-      },
-      waitForInbound: async () => null,
-    };
-    const invalidManifest = withAllCapabilities({
-      ...manifest,
-      fixtures: [
-        {
-          ...manifest.fixtures[0]!,
-          inboundMatch: {
-            author: "assistant",
-            nonce: "contains",
-            pattern: "[",
-            strategy: "regex",
+  it.each([
+    { nonce: "contains", pattern: "[", retries: 2 },
+    { nonce: "ignore", pattern: String.raw`^(a)\1$`, retries: 0 },
+  ] as const)(
+    "rejects inbound regex $pattern before sending",
+    async ({ nonce, pattern, retries }) => {
+      const send = vi.fn(providerDefaults.send);
+      const invalidManifest = withAllCapabilities({
+        ...manifest,
+        fixtures: [
+          {
+            ...manifest.fixtures[0]!,
+            inboundMatch: { author: "assistant", nonce, pattern, strategy: "regex" },
+            retries,
           },
-          retries: 2,
-        },
-      ],
-    });
+        ],
+      });
 
-    const result = await runFixtureCommand({
-      fixtureId: "fixture",
-      manifest: invalidManifest,
-      manifestPath: "/tmp/crabline.yaml",
-      registry: buildRegistry(provider),
-    });
+      const result = await runFixtureCommand({
+        fixtureId: "fixture",
+        manifest: invalidManifest,
+        manifestPath: "/tmp/crabline.yaml",
+        registry: buildRegistry({ ...providerDefaults, send }),
+      });
 
-    expect(result.failureKind).toBe("config");
-    expect(result.diagnostics.join("\n")).toContain("Invalid inbound regex");
-    expect(sendCalls).toBe(0);
-  });
-
-  it("rejects regex syntax unsupported by the linear-time matcher before sending", async () => {
-    let sendCalls = 0;
-    const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
-      supports: ["probe", "send", "roundtrip", "agent"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
-      send: async () => {
-        sendCalls += 1;
-        return { accepted: true, messageId: "1", threadId: "1" };
-      },
-      waitForInbound: async () => null,
-    };
-    const unsupportedManifest = withAllCapabilities({
-      ...manifest,
-      fixtures: [
-        {
-          ...manifest.fixtures[0]!,
-          inboundMatch: {
-            author: "assistant",
-            nonce: "ignore",
-            pattern: String.raw`^(a)\1$`,
-            strategy: "regex",
-          },
-        },
-      ],
-    });
-
-    const result = await runFixtureCommand({
-      fixtureId: "fixture",
-      manifest: unsupportedManifest,
-      manifestPath: "/tmp/crabline.yaml",
-      registry: buildRegistry(provider),
-    });
-
-    expect(result.failureKind).toBe("config");
-    expect(result.diagnostics.join("\n")).toContain("Invalid inbound regex");
-    expect(sendCalls).toBe(0);
-  });
+      expect(result.failureKind).toBe("config");
+      expect(result.diagnostics.join("\n")).toContain("Invalid inbound regex");
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
 
   it("compiles an inbound regex once while checking multiple candidates", async () => {
     let waitCalls = 0;
     const compileSpy = vi.spyOn(RE2JS, "compile");
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
+      ...providerDefaults,
       supports: ["roundtrip"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
-      send: async () => ({ accepted: true, messageId: "sent", threadId: "thread" }),
       waitForInbound: async () => {
         waitCalls += 1;
         return {
@@ -278,15 +202,8 @@ describe("run behavior", () => {
   it("preserves agent author, acknowledgement, and nonce gates with a compiled regex", async () => {
     let waitCalls = 0;
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
+      ...providerDefaults,
       supports: ["agent"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
-      send: async () => ({ accepted: true, messageId: "sent", threadId: "thread" }),
       waitForInbound: async (context) => {
         waitCalls += 1;
         const candidates = [
@@ -337,13 +254,7 @@ describe("run behavior", () => {
     const contextFixtures: ManifestDefinition["fixtures"] = [];
     let outboundText = "";
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
-      supports: ["probe", "send", "roundtrip", "agent"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
+      ...providerDefaults,
       probe: async (context) => {
         contextFixtures.push(context.fixture);
         return { details: [], healthy: true };
@@ -464,15 +375,8 @@ describe("run behavior", () => {
   it("requires an exact ACK and canonical nonce for agent replies", async () => {
     let waitCalls = 0;
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
+      ...providerDefaults,
       supports: ["agent"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
-      send: async () => ({ accepted: true, messageId: "sent", threadId: "thread" }),
       waitForInbound: async (context) => {
         waitCalls += 1;
         const texts = [
@@ -515,13 +419,8 @@ describe("run behavior", () => {
 
   it("classifies probe and send failures", async () => {
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
+      ...providerDefaults,
       supports: ["probe", "send", "roundtrip"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
       probe: async () => {
         throw new CrablineError("bad auth", { kind: "auth" });
       },
@@ -574,16 +473,9 @@ describe("run behavior", () => {
         );
       });
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
-      supports: ["probe", "send", "roundtrip", "agent"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
+      ...providerDefaults,
       probe: async (context) => await waitForAbort(context.signal),
       send: async (context) => await waitForAbort(context.signal),
-      waitForInbound: async () => null,
     };
     const boundedManifest = withAllCapabilities({
       ...manifest,
@@ -617,13 +509,8 @@ describe("run behavior", () => {
     async (firstOutcome) => {
       let probeCalls = 0;
       const provider: ProviderAdapter = {
-        id: "mock",
-        platform: "loopback",
-        status: "ready",
+        ...providerDefaults,
         supports: ["probe"],
-        normalizeTarget(target) {
-          return { id: target.id, metadata: target.metadata };
-        },
         probe: async () => {
           probeCalls += 1;
           if (probeCalls === 1) {
@@ -664,13 +551,8 @@ describe("run behavior", () => {
     async (failureKind) => {
       let probeCalls = 0;
       const provider: ProviderAdapter = {
-        id: "mock",
-        platform: "loopback",
-        status: "ready",
+        ...providerDefaults,
         supports: ["probe"],
-        normalizeTarget(target) {
-          return { id: target.id, metadata: target.metadata };
-        },
         probe: async () => {
           probeCalls += 1;
           throw new CrablineError(`permanent ${failureKind} probe failure`, {
@@ -703,111 +585,61 @@ describe("run behavior", () => {
     },
   );
 
-  it("classifies plain provider failures by execution stage", async () => {
-    let stage: "probe" | "send" | "wait" = "probe";
-    const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
-      supports: ["probe", "send", "roundtrip", "agent"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => {
-        throw new Error("probe exploded");
-      },
-      send: async () => {
-        if (stage === "send") {
-          throw new Error("send exploded");
-        }
-        return { accepted: true, messageId: "sent", threadId: "thread" };
-      },
-      waitForInbound: async () => {
-        throw new Error("wait exploded");
-      },
-    };
-    const run = (modeOverride?: "probe") =>
-      runFixtureCommand({
-        fixtureId: "fixture",
-        manifest: withAllCapabilities(manifest),
-        manifestPath: "/tmp/crabline.yaml",
-        ...(modeOverride ? { modeOverride } : {}),
-        registry: buildRegistry(provider),
-      });
+  it.each([Error, CrablineError])(
+    "classifies %s without an explicit failure kind by execution stage",
+    async (Failure) => {
+      let stage: "probe" | "send" | "wait" = "probe";
+      const provider: ProviderAdapter = {
+        ...providerDefaults,
+        probe: async () => {
+          throw new Failure("probe exploded");
+        },
+        send: async () => {
+          if (stage === "send") {
+            throw new Failure("send exploded");
+          }
+          return { accepted: true, messageId: "sent", threadId: "thread" };
+        },
+        waitForInbound: async () => {
+          throw new Failure("wait exploded");
+        },
+      };
+      const run = (modeOverride?: "probe") =>
+        runFixtureCommand({
+          fixtureId: "fixture",
+          manifest: withAllCapabilities(manifest),
+          manifestPath: "/tmp/crabline.yaml",
+          ...(modeOverride ? { modeOverride } : {}),
+          registry: buildRegistry(provider),
+        });
 
-    expect((await run("probe")).failureKind).toBe("connectivity");
-    stage = "send";
-    expect((await run()).failureKind).toBe("outbound");
-    stage = "wait";
-    const waitFailure = await run();
-    expect(waitFailure.failureKind).toBe("inbound");
-    expect(waitFailure.diagnostics).toEqual(["accepted message sent", "wait exploded"]);
-  });
+      const probe = await run("probe");
+      expect(probe).toMatchObject({ failureKind: "connectivity", ok: false });
+      expect(probe.exitCode).toBeUndefined();
+      expect(computeExitCode(probe)).toBe(EXIT_CODES.CONNECTIVITY);
 
-  it("classifies untyped CrablineError failures by execution stage", async () => {
-    let stage: "probe" | "send" | "wait" = "probe";
-    const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
-      supports: ["probe", "send", "roundtrip", "agent"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => {
-        throw new CrablineError("probe exploded");
-      },
-      send: async () => {
-        if (stage === "send") {
-          throw new CrablineError("send exploded");
-        }
-        return { accepted: true, messageId: "sent", threadId: "thread" };
-      },
-      waitForInbound: async () => {
-        throw new CrablineError("wait exploded");
-      },
-    };
-    const run = (modeOverride?: "probe") =>
-      runFixtureCommand({
-        fixtureId: "fixture",
-        manifest: withAllCapabilities(manifest),
-        manifestPath: "/tmp/crabline.yaml",
-        ...(modeOverride ? { modeOverride } : {}),
-        registry: buildRegistry(provider),
-      });
+      stage = "send";
+      const send = await run();
+      expect(send).toMatchObject({ failureKind: "outbound", ok: false });
+      expect(send.exitCode).toBeUndefined();
+      expect(computeExitCode(send)).toBe(EXIT_CODES.OUTBOUND);
 
-    const probe = await run("probe");
-    expect(probe).toMatchObject({ failureKind: "connectivity", ok: false });
-    expect(probe.exitCode).toBeUndefined();
-    expect(computeExitCode(probe)).toBe(EXIT_CODES.CONNECTIVITY);
-
-    stage = "send";
-    const send = await run();
-    expect(send).toMatchObject({ failureKind: "outbound", ok: false });
-    expect(send.exitCode).toBeUndefined();
-    expect(computeExitCode(send)).toBe(EXIT_CODES.OUTBOUND);
-
-    stage = "wait";
-    const wait = await run();
-    expect(wait).toMatchObject({ failureKind: "inbound", ok: false });
-    expect(wait.exitCode).toBeUndefined();
-    expect(computeExitCode(wait)).toBe(EXIT_CODES.INBOUND);
-    expect(wait.diagnostics).toEqual(["accepted message sent", "wait exploded"]);
-  });
+      stage = "wait";
+      const wait = await run();
+      expect(wait).toMatchObject({ failureKind: "inbound", ok: false });
+      expect(wait.exitCode).toBeUndefined();
+      expect(computeExitCode(wait)).toBe(EXIT_CODES.INBOUND);
+      expect(wait.diagnostics).toEqual(["accepted message sent", "wait exploded"]);
+    },
+  );
 
   it.each(["auth", "config"] as const)(
     "does not retry permanent %s send failures",
     async (failureKind) => {
       let sendCalls = 0;
       const provider: ProviderAdapter = {
-        id: "mock",
-        platform: "loopback",
-        status: "ready",
+        ...providerDefaults,
         supports: ["roundtrip"],
-        normalizeTarget(target) {
-          return { id: target.id, metadata: target.metadata };
-        },
-        probe: async () => ({ details: [], healthy: true }),
         send: async () => {
           sendCalls += 1;
           throw new CrablineError(`permanent ${failureKind} failure`, { kind: failureKind });
@@ -848,14 +680,8 @@ describe("run behavior", () => {
         });
       });
       const provider: ProviderAdapter = {
-        id: "mock",
-        platform: "loopback",
-        status: "ready",
+        ...providerDefaults,
         supports: ["roundtrip"],
-        normalizeTarget(target) {
-          return { id: target.id, metadata: target.metadata };
-        },
-        probe: async () => ({ details: [], healthy: true }),
         send,
         waitForInbound,
       };
@@ -884,14 +710,7 @@ describe("run behavior", () => {
   it("retries rejected outbound results and fails when rejection persists", async () => {
     let sendCalls = 0;
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
-      supports: ["probe", "send", "roundtrip", "agent"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
+      ...providerDefaults,
       send: async () => {
         sendCalls += 1;
         return {
@@ -942,16 +761,8 @@ describe("run behavior", () => {
   it("begins cleanup before cleanup on preflight failures", async () => {
     const events: string[] = [];
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
+      ...providerDefaults,
       supports: ["probe"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
-      send: async () => ({ accepted: true, messageId: "sent", threadId: "thread" }),
-      waitForInbound: async () => null,
       beginCleanup() {
         events.push("begin");
       },
@@ -985,14 +796,7 @@ describe("run behavior", () => {
         }
       | undefined;
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
-      supports: ["probe", "send", "roundtrip", "agent"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
+      ...providerDefaults,
       send: async () => {
         sendCalls += 1;
         return { accepted: true, messageId: "sent", threadId: "thread" };
@@ -1043,14 +847,7 @@ describe("run behavior", () => {
     let unrelatedSentAt = "";
     let matchedSentAt = "";
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
-      supports: ["probe", "send", "roundtrip", "agent"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
+      ...providerDefaults,
       send: async () => {
         sendCalls += 1;
         const base = Date.now() + 100;
@@ -1103,14 +900,7 @@ describe("run behavior", () => {
     let waitCalls = 0;
     let sharedSentAt = "";
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
-      supports: ["probe", "send", "roundtrip", "agent"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
+      ...providerDefaults,
       send: async () => {
         sharedSentAt = new Date(Date.now() + 100).toISOString();
         return { accepted: true, messageId: "sent", threadId: "thread" };
@@ -1171,14 +961,7 @@ describe("run behavior", () => {
       threadId: "thread",
     };
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
-      supports: ["probe", "send", "roundtrip", "agent"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
+      ...providerDefaults,
       send: async () => {
         sendCalls += 1;
         return { accepted: true, messageId: "sent", threadId: "thread" };
@@ -1211,15 +994,7 @@ describe("run behavior", () => {
   it("bounds unique unmatched inbound IDs", async () => {
     let waitCalls = 0;
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
-      supports: ["probe", "send", "roundtrip", "agent"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
-      send: async () => ({ accepted: true, messageId: "sent", threadId: "thread" }),
+      ...providerDefaults,
       waitForInbound: async () => {
         waitCalls += 1;
         return {
@@ -1255,15 +1030,8 @@ describe("run behavior", () => {
     let waitCalls = 0;
     let maxExcludedIds = 0;
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
+      ...providerDefaults,
       supports: ["roundtrip"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
-      send: async () => ({ accepted: true, messageId: "sent", threadId: "thread" }),
       waitForInbound: async (context) => {
         waitCalls += 1;
         maxExcludedIds = Math.max(maxExcludedIds, context.excludeIds?.length ?? 0);
@@ -1300,15 +1068,8 @@ describe("run behavior", () => {
   it("reports composite overflow after mixed reused and new inbound IDs", async () => {
     let waitCalls = 0;
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
+      ...providerDefaults,
       supports: ["roundtrip"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
-      send: async () => ({ accepted: true, messageId: "sent", threadId: "thread" }),
       waitForInbound: async () => {
         waitCalls += 1;
         return {
@@ -1343,15 +1104,8 @@ describe("run behavior", () => {
   it("checks duplicates and matching candidates before enforcing the envelope cap", async () => {
     let waitCalls = 0;
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
+      ...providerDefaults,
       supports: ["roundtrip"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
-      send: async () => ({ accepted: true, messageId: "sent", threadId: "thread" }),
       waitForInbound: async (context) => {
         waitCalls += 1;
         if (waitCalls === 1025) {
@@ -1393,15 +1147,7 @@ describe("run behavior", () => {
   it("bounds a hung inbound provider by the core deadline", async () => {
     let rejectWait: ((error: Error) => void) | undefined;
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
-      supports: ["probe", "send", "roundtrip", "agent"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
-      send: async () => ({ accepted: true, messageId: "sent", threadId: "thread" }),
+      ...providerDefaults,
       waitForInbound: async () =>
         await new Promise<never>((_resolve, reject) => {
           rejectWait = reject;
@@ -1427,15 +1173,7 @@ describe("run behavior", () => {
 
   it("fails an otherwise successful fixture when cleanup fails", async () => {
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
-      supports: ["probe", "send", "roundtrip", "agent"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
-      send: async () => ({ accepted: true, messageId: "sent", threadId: "thread" }),
+      ...providerDefaults,
       waitForInbound: async (context) => ({
         author: "assistant",
         id: "inbound",
@@ -1464,16 +1202,7 @@ describe("run behavior", () => {
 
   it("bounds ordinary provider cleanup by the fixture timeout", async () => {
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
-      supports: ["probe", "send", "roundtrip", "agent"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
-      send: async () => ({ accepted: true, messageId: "sent", threadId: "thread" }),
-      waitForInbound: async () => null,
+      ...providerDefaults,
       cleanup: async () => await new Promise(() => undefined),
     };
     const boundedManifest = withAllCapabilities({
@@ -1496,16 +1225,9 @@ describe("run behavior", () => {
   it("skips later fixtures while timed-out cleanup remains unsettled", async () => {
     let releaseCleanup: (() => void) | undefined;
     const firstProvider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
+      ...providerDefaults,
       supports: ["send"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
       send: async () => ({ accepted: true, messageId: "first", threadId: "thread" }),
-      waitForInbound: async () => null,
       cleanup: async () =>
         await new Promise<void>((resolve) => {
           releaseCleanup = resolve;
@@ -1554,19 +1276,14 @@ describe("run behavior", () => {
   it("rejects oversized script stdin payloads before provider dispatch", async () => {
     let sendCalls = 0;
     const provider: ProviderAdapter = {
-      id: "mock",
+      ...providerDefaults,
       platform: "slack",
       status: "bridge",
       supports: ["send"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
       send: async () => {
         sendCalls += 1;
         return { accepted: true, messageId: "sent", threadId: "thread" };
       },
-      waitForInbound: async () => null,
     };
     const scriptManifest: ManifestDefinition = {
       ...manifest,
@@ -1596,20 +1313,15 @@ describe("run behavior", () => {
     expect(sendCalls).toBe(0);
   });
 
-  it("preserves captured failures when cleanup fails", async () => {
+  it("keeps the send failure and reports both cleanup errors in order", async () => {
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
-      supports: ["probe", "send", "roundtrip", "agent"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
+      ...providerDefaults,
       send: async () => {
         throw new CrablineError("send failed", { kind: "outbound" });
       },
-      waitForInbound: async () => null,
+      beginCleanup() {
+        throw new Error("begin failed");
+      },
       cleanup: async () => {
         throw new Error("cleanup exploded");
       },
@@ -1626,26 +1338,22 @@ describe("run behavior", () => {
       failureKind: "outbound",
       ok: false,
     });
-    expect(result.diagnostics).toEqual(["send failed", "cleanup failed: cleanup exploded"]);
+    expect(result.diagnostics).toEqual([
+      "send failed",
+      "cleanup failed: begin failed; cleanup exploded",
+    ]);
+    expect(computeExitCode(result)).toBe(EXIT_CODES.OUTBOUND);
   });
 
   it("preserves explicit CrablineError exit codes", async () => {
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
-      supports: ["probe", "send", "roundtrip", "agent"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
+      ...providerDefaults,
       send: async () => {
         throw new CrablineError("custom failure", {
           exitCode: EXIT_CODES.AUTH,
           kind: "outbound",
         });
       },
-      waitForInbound: async () => null,
     };
 
     const result = await runFixtureCommand({
@@ -1662,15 +1370,7 @@ describe("run behavior", () => {
 
   it("computes suite exit codes", async () => {
     const provider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
-      supports: ["probe", "send", "roundtrip", "agent"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
-      send: async () => ({ accepted: true, messageId: "sent", threadId: "thread" }),
+      ...providerDefaults,
       waitForInbound: async (context) => ({
         author: "assistant",
         id: "inbound",
@@ -1755,16 +1455,9 @@ describe("run behavior", () => {
         }),
     );
     const unsettledProvider: ProviderAdapter = {
-      id: "mock",
-      platform: "loopback",
-      status: "ready",
+      ...providerDefaults,
       supports: ["send"],
-      normalizeTarget(target) {
-        return { id: target.id, metadata: target.metadata };
-      },
-      probe: async () => ({ details: [], healthy: true }),
       send,
-      waitForInbound: async () => null,
       cleanup: async () => undefined,
     };
     const secondProvider = {

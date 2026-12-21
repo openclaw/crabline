@@ -3,10 +3,11 @@ import { matchesInbound } from "./matcher.js";
 import { createOutboundText } from "./message-template.js";
 import { createNonce } from "./nonces.js";
 import { compileInboundRegex } from "./safe-regex.js";
-import { type FailureKind, CrablineError, ensureErrorMessage } from "./errors.js";
+import { type FailureKind, CrablineError, ensureErrorMessage, failureExitCode } from "./errors.js";
 import { EXIT_CODES, type ExitCode } from "./exit-codes.js";
 import { fixtureModeValidationIssue, type ManifestDefinition } from "../config/schema.js";
 import type { Registry } from "../providers/registry.js";
+import type { ProviderAdapter, ProviderContext } from "../providers/types.js";
 
 export type CommandRunResult = {
   diagnostics: string[];
@@ -51,14 +52,7 @@ class UnsettledProviderOperationError extends CrablineError {
   }
 }
 
-class ProviderOperationTimeoutError extends CrablineError {
-  constructor(
-    message: string,
-    readonly retryable: boolean,
-  ) {
-    super(message, { kind: "timeout" });
-  }
-}
+class ProviderOperationTimeoutError extends CrablineError {}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -66,18 +60,13 @@ function sleep(ms: number): Promise<void> {
 
 function observeProviderOperation<T>(promise: Promise<T>): ObservedProviderOperation<T> {
   let operationSettled = false;
-  const settled = promise.then(
-    () => {
-      operationSettled = true;
-    },
-    () => {
-      operationSettled = true;
-    },
-  );
+  const markSettled = () => {
+    operationSettled = true;
+  };
   return {
     isSettled: () => operationSettled,
     promise,
-    settled,
+    settled: promise.then(markSettled, markSettled),
   };
 }
 
@@ -101,8 +90,7 @@ async function raceInboundDeadline<T>(
 async function withFixtureDeadline<T>(
   operation: (signal: AbortSignal) => Promise<T>,
   timeoutMs: number,
-  operationName: string,
-  retryableAfterTimeout = true,
+  operationName: "probe" | "send",
 ): Promise<T> {
   const controller = new AbortController();
   const pending = observeProviderOperation(
@@ -112,7 +100,7 @@ async function withFixtureDeadline<T>(
   if (result === INBOUND_DEADLINE_REACHED) {
     const timeoutError = new ProviderOperationTimeoutError(
       `Provider ${operationName} timed out after ${timeoutMs}ms.`,
-      retryableAfterTimeout,
+      { kind: "timeout" },
     );
     controller.abort(timeoutError);
     if (
@@ -129,24 +117,6 @@ async function withFixtureDeadline<T>(
       );
     }
     throw timeoutError;
-  }
-  return result;
-}
-
-async function withCleanupDeadline<T>(
-  operation: ObservedProviderOperation<T>,
-  timeoutMs: number,
-  operationName: string,
-): Promise<T> {
-  const result = await raceInboundDeadline(operation.promise, timeoutMs);
-  if (result === INBOUND_DEADLINE_REACHED) {
-    throw new UnsettledProviderOperationError(
-      `Provider ${operationName} timed out after ${timeoutMs}ms.`,
-      {
-        kind: "timeout",
-      },
-      operation,
-    );
   }
   return result;
 }
@@ -282,6 +252,21 @@ function isPermanentFailure(result: CommandRunResult): boolean {
   return result.failureKind === "auth" || result.failureKind === "config";
 }
 
+function preflightFailure(
+  provider: ProviderAdapter,
+  { config, fixture }: ProviderContext,
+): string | undefined {
+  if (!provider.supports.includes(fixture.mode)) {
+    return `provider ${fixture.provider} does not support mode ${fixture.mode}`;
+  }
+  for (const name of [...fixture.env, ...(config?.env ?? [])]) {
+    if (!process.env[name]) {
+      return `missing env: ${name}`;
+    }
+  }
+  return undefined;
+}
+
 export async function runFixtureCommand(params: {
   fixtureId: string;
   manifest: ManifestDefinition;
@@ -312,7 +297,6 @@ export async function runFixtureCommand(params: {
   }
   const provider = params.registry.resolve(fixture.provider, fixture.id);
   const diagnostics: string[] = [];
-  let abortDrainFailed = false;
   const unsettledProviderOperations: ObservedProviderOperation<unknown>[] = [];
 
   const contextBase = {
@@ -326,39 +310,19 @@ export async function runFixtureCommand(params: {
 
   let result: CommandRunResult | undefined;
   try {
-    if (!provider.supports.includes(mode)) {
-      result = {
-        diagnostics: [`provider ${fixture.provider} does not support mode ${mode}`],
+    const failure = preflightFailure(provider, contextBase);
+    if (failure) {
+      return (result = {
+        diagnostics: [failure],
         failureKind: "config",
         fixtureId: fixture.id,
         mode,
         ok: false,
         providerId: fixture.provider,
-      };
+      });
     }
 
-    if (!result) {
-      for (const envName of [
-        ...fixture.env,
-        ...(params.manifest.providers[fixture.provider]?.env ?? []),
-      ]) {
-        if (!process.env[envName]) {
-          result = {
-            diagnostics: [`missing env: ${envName}`],
-            failureKind: "config",
-            fixtureId: fixture.id,
-            mode,
-            ok: false,
-            providerId: fixture.provider,
-          };
-          break;
-        }
-      }
-    }
-
-    if (result) {
-      // Preflight failures still flow through provider cleanup before returning.
-    } else if (mode === "probe") {
+    if (mode === "probe") {
       let attempts = 0;
       let lastFailure: CommandRunResult | null = null;
       while (attempts < maxAttempts) {
@@ -387,7 +351,6 @@ export async function runFixtureCommand(params: {
         } catch (error) {
           lastFailure = toFailure(fixture.id, fixture.provider, mode, error, "connectivity");
           if (error instanceof UnsettledProviderOperationError) {
-            abortDrainFailed = true;
             unsettledProviderOperations.push(error.operation);
             break;
           }
@@ -435,7 +398,7 @@ export async function runFixtureCommand(params: {
         const nonce = createNonce(fixture.id);
 
         try {
-          const outboundText = createOutboundText({ ...fixture, mode }, nonce);
+          const outboundText = createOutboundText(fixture, nonce);
           const since = new Date().toISOString();
           let accepted;
           try {
@@ -460,19 +423,15 @@ export async function runFixtureCommand(params: {
               async (signal) => await provider.send({ ...sendContext, signal }),
               fixture.timeoutMs,
               "send",
-              false,
             );
           } catch (error) {
             lastFailure = toFailure(fixture.id, fixture.provider, mode, error, "outbound", nonce);
             if (error instanceof UnsettledProviderOperationError) {
-              abortDrainFailed = true;
               unsettledProviderOperations.push(error.operation);
               break;
             }
-            if (error instanceof ProviderOperationTimeoutError && !error.retryable) {
-              break;
-            }
-            if (isPermanentFailure(lastFailure)) {
+            // A timed-out send may already have reached the recipient.
+            if (error instanceof ProviderOperationTimeoutError || isPermanentFailure(lastFailure)) {
               break;
             }
             continue;
@@ -541,7 +500,6 @@ export async function runFixtureCommand(params: {
               const candidate = await raceInboundDeadline(wait.promise, timeoutMs);
               if (candidate === INBOUND_DEADLINE_REACHED) {
                 if (!(await abortAndDrainInboundWait(wait, controller))) {
-                  abortDrainFailed = true;
                   unsettledProviderOperations.push(wait);
                   throw new UnsettledProviderOperationError(
                     `Provider inbound wait did not settle within ${INBOUND_ABORT_GRACE_MS}ms after abort.`,
@@ -581,9 +539,7 @@ export async function runFixtureCommand(params: {
                 throw new CrablineError(diagnostic, { kind: "inbound" });
               }
               seenInbound.add(key);
-              if (!excludedInboundIds.has(candidate.id)) {
-                excludedInboundIds.add(candidate.id);
-              }
+              excludedInboundIds.add(candidate.id);
             }
           } catch (error) {
             lastFailure = toFailure(
@@ -595,10 +551,7 @@ export async function runFixtureCommand(params: {
               nonce,
               diagnostics,
             );
-            if (abortDrainFailed) {
-              break;
-            }
-            if (isPermanentFailure(lastFailure)) {
+            if (unsettledProviderOperations.length > 0 || isPermanentFailure(lastFailure)) {
               break;
             }
             continue;
@@ -663,54 +616,28 @@ export async function runFixtureCommand(params: {
       const cleanupPromise = provider.cleanup?.();
       if (cleanupPromise) {
         const cleanup = observeProviderOperation(cleanupPromise);
-        if (
-          abortDrainFailed &&
-          (await raceInboundDeadline(cleanup.promise, INBOUND_ABORT_GRACE_MS)) ===
-            INBOUND_DEADLINE_REACHED
-        ) {
+        const afterAbort = unsettledProviderOperations.length > 0;
+        const timeoutMs = afterAbort ? INBOUND_ABORT_GRACE_MS : fixture.timeoutMs;
+        if ((await raceInboundDeadline(cleanup.promise, timeoutMs)) === INBOUND_DEADLINE_REACHED) {
           cleanupErrors.push(
-            new Error(
-              `Provider cleanup did not settle within ${INBOUND_ABORT_GRACE_MS}ms after an aborted operation.`,
-            ),
+            afterAbort
+              ? `Provider cleanup did not settle within ${timeoutMs}ms after an aborted operation.`
+              : `Provider cleanup timed out after ${timeoutMs}ms.`,
           );
           unsettledProviderOperations.push(cleanup);
         }
-        if (!abortDrainFailed) {
-          await withCleanupDeadline(cleanup, fixture.timeoutMs, "cleanup");
-        }
       }
     } catch (error) {
-      if (error instanceof UnsettledProviderOperationError) {
-        unsettledProviderOperations.push(error.operation);
-      }
       cleanupErrors.push(error);
     }
-    if (cleanupErrors.length > 0) {
-      const cleanupError =
-        cleanupErrors.length === 1
-          ? cleanupErrors[0]
-          : new AggregateError(
-              cleanupErrors,
-              cleanupErrors.map((error) => ensureErrorMessage(error)).join("; "),
-            );
-      const diagnostic = `cleanup failed: ${ensureErrorMessage(cleanupError)}`;
-      if (result) {
-        result.diagnostics.push(diagnostic);
-        if (result.ok) {
-          result.exitCode = EXIT_CODES.ASSERTION;
-          result.failureKind = "assertion";
-          result.ok = false;
-        }
-      } else {
-        result = {
-          diagnostics: [...diagnostics, diagnostic],
-          exitCode: EXIT_CODES.ASSERTION,
-          failureKind: "assertion",
-          fixtureId: fixture.id,
-          mode,
-          ok: false,
-          providerId: fixture.provider,
-        };
+    if (result && cleanupErrors.length > 0) {
+      result.diagnostics.push(
+        `cleanup failed: ${cleanupErrors.map(ensureErrorMessage).join("; ")}`,
+      );
+      if (result.ok) {
+        result.exitCode = EXIT_CODES.ASSERTION;
+        result.failureKind = "assertion";
+        result.ok = false;
       }
     }
     await Promise.resolve();
@@ -721,10 +648,6 @@ export async function runFixtureCommand(params: {
       suiteBlockingOperations.set(result, blockingOperations);
     }
   }
-
-  // The finally block can synthesize a result when provider cleanup fails.
-  // oxlint-disable-next-line no-unreachable
-  return result!;
 }
 
 export async function runSuite(params: {
@@ -776,35 +699,14 @@ export async function runSuite(params: {
 export function computeExitCode(result: CommandRunResult | SuiteRunResult): number {
   if ("results" in result) {
     const failure = result.results.find((entry) => !entry.ok);
-    return failure ? computeExitCode(failure) : 0;
+    return failure ? computeExitCode(failure) : EXIT_CODES.SUCCESS;
   }
 
   if (result.ok) {
-    return 0;
+    return EXIT_CODES.SUCCESS;
   }
 
-  if (result.exitCode !== undefined) {
-    return result.exitCode;
-  }
-
-  switch (result.failureKind) {
-    case "auth":
-      return 11;
-    case "config":
-      return 10;
-    case "connectivity":
-      return 12;
-    case "outbound":
-      return 13;
-    case "inbound":
-      return 14;
-    case "timeout":
-      return 15;
-    case "assertion":
-      return 16;
-    default:
-      return 1;
-  }
+  return result.exitCode ?? failureExitCode(result.failureKind);
 }
 
 function toFailure(
@@ -816,23 +718,11 @@ function toFailure(
   nonce?: string,
   priorDiagnostics: readonly string[] = [],
 ): CommandRunResult {
-  const diagnostics = [...priorDiagnostics, ensureErrorMessage(error)];
-  if (error instanceof CrablineError) {
-    return {
-      diagnostics,
-      ...(error.hasExplicitExitCode || error.kind ? { exitCode: error.exitCode } : {}),
-      failureKind: error.kind ?? fallbackKind,
-      fixtureId,
-      mode,
-      nonce,
-      ok: false,
-      providerId,
-    };
-  }
-
+  const failure = error instanceof CrablineError ? error : undefined;
   return {
-    diagnostics,
-    failureKind: fallbackKind,
+    diagnostics: [...priorDiagnostics, ensureErrorMessage(error)],
+    ...(failure?.hasExplicitExitCode || failure?.kind ? { exitCode: failure.exitCode } : {}),
+    failureKind: failure?.kind ?? fallbackKind,
     fixtureId,
     mode,
     nonce,
