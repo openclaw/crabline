@@ -33,6 +33,7 @@ import {
   genericMockPayloadWithNativeThread,
   isRecord,
   normalizeAuthor,
+  optionalScope,
   optionalRecord,
   optionalString,
   requireNativeInboundId,
@@ -166,6 +167,13 @@ async function readWhatsAppWebhookBody(
   }
 }
 
+function resolvePhoneNumberId(config: ProviderConfig, env: WhatsAppEnvironment) {
+  return optionalScope(
+    config.whatsapp?.phoneNumberId ?? env.WHATSAPP_PHONE_NUMBER_ID,
+    "whatsapp.phoneNumberId or WHATSAPP_PHONE_NUMBER_ID",
+  );
+}
+
 export function resolveWhatsAppAdapterConfig(
   config: ProviderConfig,
   env: WhatsAppEnvironment = process.env,
@@ -178,12 +186,11 @@ export function resolveWhatsAppAdapterConfig(
       { kind: "config" },
     );
   }
+  const phoneNumberId = resolvePhoneNumberId(config, env);
   return {
     accessToken: config.whatsapp?.accessToken ?? env.WHATSAPP_ACCESS_TOKEN ?? "local-mock-token",
     appSecret,
-    ...((config.whatsapp?.phoneNumberId ?? env.WHATSAPP_PHONE_NUMBER_ID)
-      ? { phoneNumberId: config.whatsapp?.phoneNumberId ?? env.WHATSAPP_PHONE_NUMBER_ID! }
-      : {}),
+    ...(phoneNumberId ? { phoneNumberId } : {}),
     verifyToken,
   };
 }
@@ -220,6 +227,8 @@ export class WhatsAppProviderAdapter extends LocalMockProviderAdapter implements
     });
     this.#config = config;
     this.#env = (runtime as { env?: WhatsAppEnvironment } | undefined)?.env ?? process.env;
+    // Send-only fixtures never start the webhook or resolve its credentials.
+    resolvePhoneNumberId(config, this.#env);
     this.#publicUrl = options.webhook?.publicUrl;
     this.#recorderPath = options.recorderPath;
     this.#webhook = options.webhook;

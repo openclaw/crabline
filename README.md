@@ -38,6 +38,9 @@ The source checkout does not link its own `crabline` bin into
 `pnpm exec crabline`. An installed package exposes the `crabline` command used
 in the examples below.
 
+If a local webhook port is already in use, set the corresponding
+`webhook.port` to `0` in a copy of the example for an ephemeral port.
+
 Run `crabline --version` (or `crabline -V`) to print the installed package
 version. In a source checkout, use `pnpm dev --version`.
 
@@ -124,6 +127,12 @@ Config file search order:
 2. `./crabline.yaml`
 3. `./crabline.yml`
 4. `./crabline.json`
+
+Omit an optional flag or setting to use its default. An explicit empty or
+whitespace-only value for a config file, recorder, server option, account,
+target, or filter is an error. Use `./` before a filename that starts with a
+dash. For example, `--config ./--test.yaml` reads a file named `--test.yaml`.
+`run` checks every requested fixture ID before starting the first fixture.
 
 Top-level shape:
 
@@ -283,8 +292,9 @@ through hardlinks to the same recorder inode, set
 writer. Pre-create that directory with the ownership, group, or ACLs required
 by those writers. Crabline refuses hardlinked server-recorder writes without
 this shared lock namespace. The configured path must be canonical and contain
-no symlink components. Scope each lock directory to one recorder filesystem;
-lock identities omit device numbers so containers that mount the same inode
+no symlink components. Unset the variable to use the default lock directory.
+Setting it to a blank string is an error. Scope each lock directory to one
+recorder filesystem. Lock identities omit device numbers so containers that mount the same inode
 under different device IDs still coordinate. Otherwise, Unix writers coordinate
 through the OS account's `~/.cache/crabline/locks/server-recorder` namespace.
 

@@ -56,7 +56,6 @@ describe("CI workflow hardening", () => {
       with: {
         "cache-dependency-path": "tools/go.sum",
         "go-version": "1.27.5",
-        "go-version-file": "tools/go.mod",
       },
     });
     expect(setupGoIndex).toBeLessThan(actionlintIndex);

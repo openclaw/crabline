@@ -287,6 +287,29 @@ function containsWatchShutdownDeadline(error: unknown, seen = new Set<object>())
   return "cause" in error && containsWatchShutdownDeadline(error.cause, seen);
 }
 
+function optionValue(value: string, previous?: string): string {
+  // Commander consumes the next switch as a required value. Keep invalid repeats
+  // until preAction so even a trailing --json controls the error format.
+  return previous === "" || !value.trim() || value.startsWith("-") ? "" : value;
+}
+
+function validateOptions(root: Command, command: Command): void {
+  for (const source of [root, command]) {
+    for (const option of source.options) {
+      if (option.required && source.getOptionValue(option.attributeName()) === "") {
+        throw new CrablineError(`${option.long} requires a non-blank value.`, { kind: "config" });
+      }
+    }
+  }
+}
+
+function fixtureIdArgument(value: string): string {
+  if (!value.trim()) {
+    throw new CrablineError("Fixture ID must not be blank.", { kind: "config" });
+  }
+  return value;
+}
+
 function rejectedSecretOption(flags: string, optionName: string, envName: string): Option {
   return new Option(flags).hideHelp().argParser(() => {
     throw new CrablineError(
@@ -419,8 +442,9 @@ export function createProgram(
     .name("crabline")
     .description("Deterministic CLI harness for messaging provider E2E tests")
     .version(packageJson.version)
-    .option("-c, --config <path>", "Config file path")
+    .option("-c, --config <path>", "Config file path", optionValue)
     .option("--json", "Machine-readable output", false)
+    .hook("preAction", validateOptions)
     .showHelpAfterError();
 
   program
@@ -463,7 +487,8 @@ export function createProgram(
 
   for (const mode of ["probe", "send", "roundtrip", "agent"] as const) {
     program
-      .command(`${mode} <fixtureId>`)
+      .command(mode)
+      .argument("<fixtureId>", "", fixtureIdArgument)
       .description(
         mode === "probe" ? "Probe provider readiness using a fixture" : `${mode} a fixture`,
       )
@@ -501,7 +526,8 @@ export function createProgram(
     });
 
   program
-    .command("watch <fixtureId>")
+    .command("watch")
+    .argument("<fixtureId>", "", fixtureIdArgument)
     .alias("webhook")
     .description("Watch inbound messages for one fixture using provider webhook/recorder mode")
     .action(async (fixtureId) => {
@@ -607,21 +633,23 @@ export function createProgram(
   program
     .command("serve <provider>")
     .description("Start a local provider server that OpenClaw live adapters can target")
-    .option("--host <host>", "Bind host", "127.0.0.1")
-    .option("--port <port>", "Bind port", "0")
-    .option("--account <number>", "Signal account number")
+    .option("--host <host>", "Bind host", optionValue, "127.0.0.1")
+    .option("--port <port>", "Bind port", optionValue, "0")
+    .option("--account <number>", "Signal account number", optionValue)
     .option(
       "--bot-username <username>",
       "Discord, Mattermost, Telegram, or Zalo bot username",
+      optionValue,
       "crabline_bot",
     )
     .option(
       "--credentials-fd <fd>",
       "Read JSON credentials from fd 0 or an inherited fd; values override CRABLINE_* env",
+      optionValue,
     )
-    .option("--recorder <path>", "JSONL recorder path")
-    .option("--ready-file <path>", "Write the server runtime manifest to this path")
-    .option("--self-jid <jid>", "WhatsApp self JID")
+    .option("--recorder <path>", "JSONL recorder path", optionValue)
+    .option("--ready-file <path>", "Write the server runtime manifest to this path", optionValue)
+    .option("--self-jid <jid>", "WhatsApp self JID", optionValue)
     .option("--show-secrets", "Print provider credentials in text output", false)
     .option("--once", "Start, print the runtime manifest, and stop immediately", false)
     .addOption(
@@ -649,6 +677,9 @@ export function createProgram(
     )
     .action(async (provider, commandOptions: ServeCommandOptions) => {
       const options = program.opts() as GlobalOptions;
+      if (!provider.trim()) {
+        throw new CrablineError("Server provider must not be blank.", { kind: "config" });
+      }
       if (!isCrablineServerChannel(provider)) {
         throw new CrablineError(`Unsupported server channel: ${provider}`, {
           kind: "config",

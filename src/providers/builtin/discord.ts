@@ -9,6 +9,7 @@ import {
   genericMockPayloadWithNativeThread,
   isRecord,
   optionalRecord,
+  optionalScope,
   optionalString,
   requireNativeInboundId,
 } from "./native-local-mock.js";
@@ -31,10 +32,12 @@ function resolveDiscordAdapterConfigValue(
   userName: string,
   env: DiscordEnvironment = process.env,
 ) {
+  const applicationId = optionalScope(
+    config.discord?.applicationId ?? env.DISCORD_APPLICATION_ID,
+    "discord.applicationId or DISCORD_APPLICATION_ID",
+  );
   return {
-    ...((config.discord?.applicationId ?? env.DISCORD_APPLICATION_ID)
-      ? { applicationId: config.discord?.applicationId ?? env.DISCORD_APPLICATION_ID! }
-      : {}),
+    ...(applicationId ? { applicationId } : {}),
     ...((config.discord?.botToken ?? env.DISCORD_BOT_TOKEN)
       ? { botToken: config.discord?.botToken ?? env.DISCORD_BOT_TOKEN! }
       : {}),

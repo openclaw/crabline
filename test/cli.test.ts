@@ -8,6 +8,7 @@ import path from "node:path";
 import fs from "node:fs/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createProgram, runCli } from "../src/cli/program.js";
+import { OPENCLAW_SUPPORT_CATALOG } from "../src/providers/catalog.js";
 import type { StartCrablineServerParams, StartedCrablineServer } from "../src/servers/index.js";
 import type { StartedSlackServer } from "../src/servers/slack.js";
 import {
@@ -123,6 +124,109 @@ const createConfig = async (): Promise<string> => {
 };
 
 describe("cli", () => {
+  it("shows help without loading fixtures or starting a server for every command and alias", async () => {
+    const startServer = vi.fn();
+    const createRegistry = vi.fn();
+    const names = createProgram().commands.flatMap((cmd) => [cmd.name(), ...cmd.aliases()]);
+    for (const name of [...names, "help"]) {
+      const captured = await captureWrites(async () => {
+        expect(
+          await runCli(["node", "crabline", name, "--help"], {
+            dependencies: { createRegistry, startServer },
+          }),
+        ).toBe(0);
+      });
+      expect(captured.stdout.join("")).toMatch(/^Usage: crabline/u);
+      expect(captured.stderr).toEqual([]);
+    }
+    expect(createRegistry).not.toHaveBeenCalled();
+    expect(startServer).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "--config",
+    "-c",
+    "--ready-file",
+    "--recorder",
+    "--host",
+    "--account",
+    "--bot-username",
+    "--self-jid",
+    "--port",
+    "--credentials-fd",
+  ])("rejects a missing or blank %s before opening anything", async (flag) => {
+    const startServer = vi.fn();
+    const acquireLease = vi.fn();
+    for (const values of [[], [""], [" \t"], ["--once"], ["-?"], ["", flag, "123"]]) {
+      const captured = await captureWrites(async () => {
+        expect(
+          await runCli(
+            ["node", "crabline", "--json", "serve", "signal", "--once", flag, ...values],
+            {
+              dependencies: { startServer, acquireReadyFileLease: acquireLease },
+            },
+          ),
+        ).toBeGreaterThan(0);
+      });
+      expect(captured.stdout).toEqual([]);
+      expect(JSON.parse(captured.stderr.join("")).error.message).toContain(
+        flag === "-c" ? "--config" : flag,
+      );
+    }
+    expect(startServer).not.toHaveBeenCalled();
+    expect(acquireLease).not.toHaveBeenCalled();
+  });
+
+  it("keeps config errors in JSON when --json comes last", async () => {
+    const captured = await captureWrites(async () => {
+      expect(await runCli(["node", "crabline", "fixtures", "--config", "", "--json"])).toBe(10);
+    });
+    expect(JSON.parse(captured.stderr.join("")).error.message).toContain("--config");
+  });
+
+  it("validates all selected fixtures before a suite can send", async () => {
+    const config = await createConfig();
+    const resolve = vi.fn();
+    for (const id of ["", "  ", "missing"]) {
+      const captured = await captureWrites(async () => {
+        expect(
+          await runCli(["node", "crabline", "-c", config, "run", "send-fixture", id], {
+            dependencies: {
+              createRegistry: () => ({ catalog: OPENCLAW_SUPPORT_CATALOG, resolve }),
+            },
+          }),
+        ).toBe(10);
+      });
+      expect(captured.stderr.join("")).toMatch(/fixture/i);
+      expect(resolve).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    ["telegram-dm", "TELEGRAM_BOT_USERNAME"],
+    ["telegram-dm", "TELEGRAM_API_BASE_URL"],
+    ["matrix-room", "MATRIX_BASE_URL"],
+    ["matrix-room", "MATRIX_USER_ID"],
+    ["discord-channel", "DISCORD_APPLICATION_ID"],
+    ["msteams-channel", "TEAMS_APP_ID"],
+    ["whatsapp-dm", "WHATSAPP_PHONE_NUMBER_ID"],
+  ])("rejects a blank %s scope from %s for probe and send", async (fixture, key) => {
+    const config = await createConfig();
+    const manifest = await fs.readFile("fixtures/examples/crabline.example.yaml", "utf8");
+    await writeText(config, manifest.replaceAll(/port: 87\d\d/gu, "port: 0"));
+    for (const blank of ["", " \t"]) {
+      vi.stubEnv(key, blank);
+      for (const command of ["probe", "send"]) {
+        const captured = await captureWrites(async () => {
+          expect(await runCli(["node", "crabline", "-c", config, command, fixture])).toBe(10);
+        });
+        expect([...captured.stdout, ...captured.stderr].join("")).toMatch(
+          /must not be blank|canonical Matrix user ID/u,
+        );
+      }
+    }
+  });
+
   it.each(["--version", "-V"])("prints the package version with %s", async (flag) => {
     const pkg = JSON.parse(
       await fs.readFile(new URL("../package.json", import.meta.url), "utf8"),
@@ -402,7 +506,7 @@ describe("cli", () => {
   it("does not treat --json option values or positional arguments as the global flag", async () => {
     const configPath = await createConfig();
     const captured = await captureWrites(async () => {
-      expect(await runCli(["node", "crabline", "--config", "--json", "doctor"])).toBe(10);
+      expect(await runCli(["node", "crabline", "--config", "./--json", "doctor"])).toBe(10);
       expect(
         await runCli(["node", "crabline", "--config", configPath, "probe", "--", "--json"]),
       ).toBe(10);

@@ -28,6 +28,14 @@ fixtures:
     provider: telegram
 ```
 
+Use nonblank provider, account, target, channel and thread IDs. Omit optional
+settings when you want the default. The same rule applies to recorder paths,
+webhook hosts, inbound patterns and entries in filters such as `roomAllowlist`.
+Explicit config values take precedence over provider environment defaults.
+Unset unused variables such as `MATRIX_USER_ID`, `MATRIX_BASE_URL`,
+`TELEGRAM_BOT_USERNAME`, `TELEGRAM_API_BASE_URL`, `DISCORD_APPLICATION_ID`,
+`TEAMS_APP_ID` and `WHATSAPP_PHONE_NUMBER_ID` instead of setting them to blank strings.
+
 Built-in adapters infer `platform` from `adapter`. `platform` is required only
 for `adapter: script`, where Crabline needs to know which OpenClaw channel the
 bridge profile represents.
@@ -831,6 +839,10 @@ transport. Outbound `sendMessage` and `sendPhoto` calls are written to the
 manifest's `recorderPath` with the bot token redacted.
 
 ## Webhook Payload
+
+For a Telegram DM, post a native update such as
+`{"message":{"message_id":1,"chat":{"id":100000001},"text":"hello"}}`.
+A positive numeric `threadId` alone denotes a topic and requires a `channelId`.
 
 Mock webhooks accept provider-native event payloads where Crabline has a built-in
 adapter for the channel. They also accept this simple JSON shape with native

@@ -37,7 +37,6 @@ jobs:
         with:
           cache-dependency-path: tools/go.sum
           go-version: "1.27.5"
-          go-version-file: tools/go.mod
 
       - name: Validate workflows
         # actionlint's schema does not yet include GitHub's concurrency.queue key.

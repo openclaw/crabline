@@ -173,10 +173,12 @@ function inferProviderPlatform(adapter: BuiltinAdapterName): ProviderPlatformNam
   return adapter;
 }
 
+const ScopeSchema = z.string().min(1).regex(/\S/u, "value must not be blank");
+
 const TargetSchema = z.strictObject({
-  id: z.string().min(1),
-  channelId: z.string().min(1).optional(),
-  threadId: z.string().min(1).optional(),
+  id: ScopeSchema,
+  channelId: ScopeSchema.optional(),
+  threadId: ScopeSchema.optional(),
   behavior: z.enum(["agent", "echo", "sink"]).optional(),
   metadata: z.record(z.string(), z.string()).default({}),
 });
@@ -185,7 +187,7 @@ const InboundMatchSchema = z
   .strictObject({
     author: z.enum(INBOUND_AUTHORS).default("assistant"),
     nonce: z.enum(INBOUND_NONCE_MODES).default("contains"),
-    pattern: z.string().min(1).optional(),
+    pattern: ScopeSchema.optional(),
     strategy: z.enum(INBOUND_STRATEGIES).default("contains"),
   })
   .superRefine((value, ctx) => {
@@ -245,17 +247,17 @@ const LoopbackConfigSchema = z.strictObject({
 
 const ScriptConfigSchema = z.strictObject({
   commands: ScriptCommandsSchema,
-  cwd: z.string().min(1).optional(),
+  cwd: ScopeSchema.optional(),
   shell: z.string().min(1).optional(),
 });
 
-const RecorderSchema = z.strictObject({ path: z.string().min(1).optional() }).default({});
+const RecorderSchema = z.strictObject({ path: ScopeSchema.optional() }).default({});
 
 function webhookSchema(adapter: keyof typeof DEFAULT_WEBHOOKS) {
   const defaults = DEFAULT_WEBHOOKS[adapter];
   return z
     .strictObject({
-      host: z.string().min(1).default(defaults.host),
+      host: ScopeSchema.default(defaults.host),
       path: WebhookPathSchema.default(defaults.path),
       port: z.number().int().min(0).max(65_535).default(defaults.port),
       publicUrl: (adapter === "msteams" ? HttpsUrlSchema : HttpUrlSchema).optional(),
@@ -270,10 +272,10 @@ const SlackConfigSchema = z.strictObject({
 });
 
 const DiscordConfigSchema = z.strictObject({
-  applicationId: z.string().min(1).optional(),
+  applicationId: ScopeSchema.optional(),
   botToken: z.string().min(1).optional(),
   gatewayDurationMs: TimerMsSchema.min(1000).default(180_000),
-  mentionRoleIds: z.array(z.string().min(1)).optional(),
+  mentionRoleIds: z.array(ScopeSchema).optional(),
   publicKey: z.string().min(1).optional(),
   recorder: RecorderSchema,
   webhook: webhookSchema("discord"),
@@ -284,28 +286,28 @@ const WhatsAppConfigSchema = z.strictObject({
   apiUrl: HttpUrlSchema.optional(),
   apiVersion: z.string().min(1).optional(),
   appSecret: z.string().min(1).optional(),
-  phoneNumberId: z.string().min(1).optional(),
+  phoneNumberId: ScopeSchema.optional(),
   recorder: RecorderSchema,
-  userName: z.string().min(1).optional(),
+  userName: ScopeSchema.optional(),
   verifyToken: z.string().min(1).optional(),
   webhook: webhookSchema("whatsapp"),
 });
 
 const MsTeamsFederatedSchema = z.strictObject({
-  clientAudience: z.string().min(1).optional(),
-  clientId: z.string().min(1),
+  clientAudience: ScopeSchema.optional(),
+  clientId: ScopeSchema,
 });
 
 const MsTeamsConfigSchema = z.strictObject({
   apiUrl: HttpUrlSchema.optional(),
-  appId: z.string().min(1).optional(),
+  appId: ScopeSchema.optional(),
   appPassword: z.string().min(1).optional(),
-  appTenantId: z.string().min(1).optional(),
+  appTenantId: ScopeSchema.optional(),
   appType: z.enum(["MultiTenant", "SingleTenant"]).optional(),
   dialogOpenTimeoutMs: TimerMsSchema.min(0).optional(),
   federated: MsTeamsFederatedSchema.optional(),
   recorder: RecorderSchema,
-  userName: z.string().min(1).optional(),
+  userName: ScopeSchema.optional(),
   webhook: webhookSchema("msteams"),
 });
 
@@ -313,7 +315,7 @@ const GoogleChatCredentialsSchema = z
   .object({
     client_email: z.string().min(1),
     private_key: z.string().min(1),
-    project_id: z.string().min(1).optional(),
+    project_id: ScopeSchema.optional(),
   })
   .passthrough();
 
@@ -323,14 +325,14 @@ const GoogleChatConfigSchema = z
     credentials: GoogleChatCredentialsSchema.optional(),
     disableSignatureVerification: z.boolean().optional(),
     endpointUrl: HttpUrlSchema.optional(),
-    googleChatProjectNumber: z.string().min(1).optional(),
-    impersonateUser: z.string().min(1).optional(),
-    pubsubAudience: z.string().min(1).optional(),
-    pubsubServiceAccountEmail: z.string().min(1).optional(),
-    pubsubTopic: z.string().min(1).optional(),
+    googleChatProjectNumber: ScopeSchema.optional(),
+    impersonateUser: ScopeSchema.optional(),
+    pubsubAudience: ScopeSchema.optional(),
+    pubsubServiceAccountEmail: ScopeSchema.optional(),
+    pubsubTopic: ScopeSchema.optional(),
     recorder: RecorderSchema,
     useApplicationDefaultCredentials: z.boolean().optional(),
-    userName: z.string().min(1).optional(),
+    userName: ScopeSchema.optional(),
     webhook: webhookSchema("googlechat"),
   })
   .superRefine((value, ctx) => {
@@ -349,7 +351,7 @@ const GoogleChatConfigSchema = z
   });
 
 const TelegramLongPollingSchema = z.strictObject({
-  allowedUpdates: z.array(z.string().min(1)).optional(),
+  allowedUpdates: z.array(ScopeSchema).optional(),
   deleteWebhook: z.boolean().optional(),
   dropPendingUpdates: z.boolean().optional(),
   limit: z.number().int().min(1).max(100).optional(),
@@ -370,16 +372,16 @@ const TelegramConfigSchema = z.strictObject({
       "Telegram secretToken must use 1-256 letters, digits, underscores, or hyphens",
     )
     .optional(),
-  userName: z.string().min(1).optional(),
+  userName: ScopeSchema.optional(),
   webhook: webhookSchema("telegram"),
 });
 
 const FeishuConfigSchema = z.strictObject({
-  appId: z.string().min(1).optional(),
+  appId: ScopeSchema.optional(),
   appSecret: z.string().min(1).optional(),
   encryptKey: NonBlankSecretSchema.optional(),
   recorder: RecorderSchema,
-  userName: z.string().min(1).optional(),
+  userName: ScopeSchema.optional(),
   verificationToken: NonBlankSecretSchema.optional(),
   webhook: webhookSchema("feishu"),
 });
@@ -395,7 +397,7 @@ const MattermostConfigSchema = z.strictObject({
   botToken: z.string().min(1).optional(),
   callbackUrl: HttpUrlSchema.optional(),
   recorder: RecorderSchema,
-  userName: z.string().min(1).optional(),
+  userName: ScopeSchema.optional(),
   webhook: webhookSchema("mattermost"),
   webhookToken: z
     .string()
@@ -408,7 +410,7 @@ const MattermostConfigSchema = z.strictObject({
 const ZaloConfigSchema = z.strictObject({
   botToken: HeaderValueSchema.optional(),
   recorder: RecorderSchema,
-  userName: z.string().min(1).optional(),
+  userName: ScopeSchema.optional(),
   webhook: webhookSchema("zalo"),
   webhookSecret: HeaderValueSchema.optional(),
 });
@@ -416,23 +418,23 @@ const ZaloConfigSchema = z.strictObject({
 const MatrixAccessTokenAuthSchema = z.strictObject({
   accessToken: z.string().min(1),
   type: z.literal("accessToken"),
-  userID: z.string().min(1).optional(),
+  userID: ScopeSchema.optional(),
 });
 
 const MatrixPasswordAuthSchema = z.strictObject({
   password: z.string().min(1),
   type: z.literal("password"),
-  userID: z.string().min(1).optional(),
-  username: z.string().min(1),
+  userID: ScopeSchema.optional(),
+  username: ScopeSchema,
 });
 
 const MatrixConfigSchema = z.strictObject({
   auth: z.union([MatrixAccessTokenAuthSchema, MatrixPasswordAuthSchema]).optional(),
   baseURL: HttpUrlSchema.optional(),
-  commandPrefix: z.string().min(1).optional(),
+  commandPrefix: ScopeSchema.optional(),
   recorder: RecorderSchema,
   recoveryKey: z.string().min(1).optional(),
-  roomAllowlist: z.array(z.string().min(1)).optional(),
+  roomAllowlist: z.array(ScopeSchema).optional(),
   webhook: webhookSchema("matrix"),
 });
 
@@ -541,7 +543,7 @@ export const ProviderConfigSchema = z
 
 const FixtureSchema = z
   .strictObject({
-    accountId: z.string().min(1).optional(),
+    accountId: ScopeSchema.optional(),
     env: z.array(z.string().min(1)).default([]),
     id: z.string().min(1).refine(isValidNonceFixtureId, NONCE_FIXTURE_ID_ERROR),
     inboundMatch: InboundMatchSchema.default({
@@ -551,9 +553,9 @@ const FixtureSchema = z
     }),
     mode: z.enum(FIXTURE_MODES),
     notes: z.string().optional(),
-    provider: z.string().min(1),
+    provider: ScopeSchema,
     retries: z.number().int().min(0).max(MAX_FIXTURE_RETRIES).default(0),
-    tags: z.array(z.string().min(1)).default([]),
+    tags: z.array(ScopeSchema).default([]),
     target: TargetSchema,
     timeoutMs: TimerMsSchema.min(100).default(30_000),
   })
@@ -584,8 +586,8 @@ const StrictManifestSchema = z
   .strictObject({
     configVersion: z.literal(1).default(1),
     fixtures: z.array(FixtureSchema).default([]),
-    providers: z.record(z.string().min(1), ProviderConfigSchema).default({}),
-    userName: z.string().min(1).default("crabline"),
+    providers: z.record(ScopeSchema, ProviderConfigSchema).default({}),
+    userName: ScopeSchema.default("crabline"),
   })
   .superRefine((manifest, ctx) => {
     for (const [providerId, provider] of Object.entries(manifest.providers)) {

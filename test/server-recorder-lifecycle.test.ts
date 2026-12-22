@@ -41,6 +41,20 @@ function gate() {
 }
 
 describe("server recorder lifecycle", () => {
+  it.each(["", "  "])(
+    "rejects an explicit blank recorder lock directory %j before readiness",
+    async (value) => {
+      vi.stubEnv("CRABLINE_RECORDER_LOCK_DIR", value);
+      try {
+        await expect(startCrablineServer({ channel: "telegram" })).rejects.toThrow(
+          "CRABLINE_RECORDER_LOCK_DIR must not be blank",
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("fences a Telegram admin handler queued behind an observer after close", async () => {
     const directory = await createTempDir();
     const recorderPath = path.join(directory, "events.jsonl");

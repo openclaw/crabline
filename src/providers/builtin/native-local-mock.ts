@@ -5,6 +5,13 @@ import type { InboundEnvelope } from "../types.js";
 
 export type { NativeIdRule } from "../native-ids.js";
 
+export function optionalScope(value: string | undefined, name: string): string | undefined {
+  if (value !== undefined && !value.trim()) {
+    throw new CrablineError(`${name} must not be blank.`, { kind: "config" });
+  }
+  return value;
+}
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }

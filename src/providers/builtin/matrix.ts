@@ -13,6 +13,7 @@ import {
   genericMockPayloadWithNativeThread,
   isRecord,
   optionalRecord,
+  optionalScope,
   optionalString,
 } from "./native-local-mock.js";
 import { requireExternalWebhookAuthentication } from "./external-webhook-auth.js";
@@ -22,25 +23,26 @@ export function resolveMatrixAdapterConfig(
   userName: string,
   env: NodeJS.ProcessEnv = process.env,
 ) {
-  const fallbackUserId = env.MATRIX_USER_ID?.trim() || `@${userName}:matrix.local`;
-  const configuredAuth = config.matrix?.auth
-    ? {
-        ...config.matrix.auth,
-        userID: config.matrix.auth.userID?.trim() || fallbackUserId,
-      }
-    : undefined;
-  if (!isMatrixUserId(configuredAuth?.userID ?? fallbackUserId)) {
+  const userID =
+    (config.matrix?.auth?.userID ?? env.MATRIX_USER_ID)?.trim() ?? `@${userName}:matrix.local`;
+  if (!isMatrixUserId(userID)) {
     throw new CrablineError("Matrix auth.userID must be a canonical Matrix user ID.", {
       kind: "config",
     });
   }
   return {
-    auth: configuredAuth ?? {
-      accessToken: env.MATRIX_ACCESS_TOKEN ?? "local-mock-matrix-token",
-      type: "accessToken" as const,
-      userID: fallbackUserId,
-    },
-    baseURL: config.matrix?.baseURL ?? env.MATRIX_BASE_URL ?? "http://matrix.local",
+    auth: config.matrix?.auth
+      ? { ...config.matrix.auth, userID }
+      : {
+          accessToken: env.MATRIX_ACCESS_TOKEN ?? "local-mock-matrix-token",
+          type: "accessToken" as const,
+          userID,
+        },
+    baseURL:
+      optionalScope(
+        config.matrix?.baseURL ?? env.MATRIX_BASE_URL,
+        "matrix.baseURL or MATRIX_BASE_URL",
+      ) ?? "http://matrix.local",
     commandPrefix: config.matrix?.commandPrefix,
     recoveryKey: config.matrix?.recoveryKey ?? env.MATRIX_RECOVERY_KEY,
   };

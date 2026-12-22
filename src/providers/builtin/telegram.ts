@@ -15,6 +15,7 @@ import {
   genericMockPayloadWithNativeThread,
   isRecord,
   optionalRecord,
+  optionalScope,
   optionalString,
   optionalStringish,
   requireNativeInboundId,
@@ -34,17 +35,21 @@ export function resolveTelegramAdapterConfig(
   env: TelegramEnvironment = process.env,
 ) {
   const telegramConfig = config.telegram;
+  const apiUrl = optionalScope(
+    telegramConfig?.apiUrl ?? env.TELEGRAM_API_BASE_URL,
+    "telegram.apiUrl or TELEGRAM_API_BASE_URL",
+  );
+  const userName = optionalScope(
+    telegramConfig?.userName ?? env.TELEGRAM_BOT_USERNAME,
+    "telegram.userName or TELEGRAM_BOT_USERNAME",
+  );
   return {
     mode: telegramConfig?.mode ?? "auto",
-    ...((telegramConfig?.apiUrl ?? env.TELEGRAM_API_BASE_URL)
-      ? { apiUrl: telegramConfig?.apiUrl ?? env.TELEGRAM_API_BASE_URL! }
-      : {}),
+    ...(apiUrl ? { apiUrl } : {}),
     ...((telegramConfig?.secretToken ?? env.TELEGRAM_WEBHOOK_SECRET_TOKEN)
       ? { secretToken: telegramConfig?.secretToken ?? env.TELEGRAM_WEBHOOK_SECRET_TOKEN! }
       : {}),
-    ...((telegramConfig?.userName ?? env.TELEGRAM_BOT_USERNAME)
-      ? { userName: telegramConfig?.userName ?? env.TELEGRAM_BOT_USERNAME! }
-      : {}),
+    ...(userName ? { userName } : {}),
   };
 }
 
