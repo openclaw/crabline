@@ -2,9 +2,14 @@
 
 ## Unreleased
 
+## 0.2.6 - 2026-12-22
+
+**Highlights:** Crabline rejects blank targets and stops the suite before the first message if any fixture ID is blank or unknown. #420
+
 - Reject blank CLI and fixture scopes, including server and recorder paths. Validate every requested fixture ID before a suite can send its first message.
 - Update the Matrix test client, Vite and glob, and remove a redundant Go setup input from CI.
 - Update the development linter to Oxlint 1.98.0. Thanks @dependabot.
+- Refresh the Feishu test SDK, formatter and CodeQL actions. Thanks @vincentkoc and @dependabot for the tooling updates in #417, #419 and #415.
 
 ## 0.2.5 - 2026-12-21
 
