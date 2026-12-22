@@ -16,6 +16,7 @@ import {
   genericMockPayloadWithNativeThread,
   isRecord,
   optionalRecord,
+  optionalScope,
   optionalString,
   requireNativeInboundId,
 } from "./native-local-mock.js";
@@ -56,7 +57,10 @@ export function createMsTeamsWebhookAuthenticator(
   config: ProviderConfig,
   runtime: MsTeamsAuthRuntime = {},
 ) {
-  const appId = config.msteams?.appId ?? (runtime.env ?? process.env).TEAMS_APP_ID;
+  const appId = optionalScope(
+    config.msteams?.appId ?? (runtime.env ?? process.env).TEAMS_APP_ID,
+    "msteams.appId or TEAMS_APP_ID",
+  );
   if (!appId) {
     return undefined;
   }

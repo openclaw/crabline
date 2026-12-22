@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reject blank CLI and fixture scopes, including server and recorder paths. Validate every requested fixture ID before a suite can send its first message.
+- Update the Matrix test client, Vite and glob, and remove a redundant Go setup input from CI.
 - Update the development linter to Oxlint 1.98.0. Thanks @dependabot.
 
 ## 0.2.5 - 2026-12-21

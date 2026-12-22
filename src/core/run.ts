@@ -657,6 +657,16 @@ export async function runSuite(params: {
   registry: Registry;
 }): Promise<SuiteRunResult> {
   const requestedFixtureIds = [...params.fixtureIds];
+  // Resolve the entire selection before an earlier fixture can send anything.
+  const knownIds = new Set(params.manifest.fixtures.map((fixture) => fixture.id));
+  for (const id of requestedFixtureIds) {
+    if (!knownIds.has(id)) {
+      throw new CrablineError(
+        id.trim() ? `Unknown fixture: ${id}` : "Fixture ID must not be blank.",
+        { kind: "config" },
+      );
+    }
+  }
   const results: CommandRunResult[] = [];
   let skippedFixtureIds: string[] = [];
   for (const [index, fixtureId] of requestedFixtureIds.entries()) {

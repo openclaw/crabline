@@ -1,6 +1,35 @@
 import { describe, expect, it } from "vitest";
 import { BUILTIN_ADAPTERS, ManifestSchema } from "../src/config/schema.js";
 
+it.each(["", "  \t"])("rejects blank fixture and provider scopes %j", (blank) => {
+  const fixture = { id: "one", provider: "local", mode: "send", target: { id: "bot" } };
+  for (const options of [
+    { accountId: blank },
+    { target: { id: blank } },
+    { target: { id: "bot", channelId: blank } },
+    { target: { id: "bot", threadId: blank } },
+    { inboundMatch: { pattern: blank } },
+    { tags: [blank] },
+  ]) {
+    expect(
+      ManifestSchema.safeParse({
+        providers: { local: { adapter: "loopback" } },
+        fixtures: [{ ...fixture, ...options }],
+      }).success,
+    ).toBe(false);
+  }
+  for (const matrix of [
+    { roomAllowlist: [blank] },
+    { recorder: { path: blank } },
+    { webhook: { host: blank } },
+    { auth: { type: "accessToken", accessToken: "fake", userID: blank } },
+  ]) {
+    expect(
+      ManifestSchema.safeParse({ providers: { local: { adapter: "matrix", matrix } } }).success,
+    ).toBe(false);
+  }
+});
+
 const TIMER_MAX_ERROR = "timer duration must be at most 2147483647ms";
 const TIMER_CONFIG_CASES = [
   {

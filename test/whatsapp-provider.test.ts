@@ -472,6 +472,16 @@ describe("WhatsApp webhook normalizer", () => {
     }
   });
 
+  it.each(["", " \t"])("rejects a blank direct phone number ID %j before a send", async (value) => {
+    const config = await createLocalMockConfig("whatsapp", "/whatsapp/webhook");
+    config.whatsapp!.phoneNumberId = value;
+    const env = { WHATSAPP_PHONE_NUMBER_ID: "fallback" };
+    expect(() => resolveWhatsAppAdapterConfig(config, env)).toThrow(/phoneNumberId/u);
+    expect(() => new WhatsAppProviderAdapter("whatsapp", config, "crabline", { env })).toThrow(
+      /phoneNumberId/u,
+    );
+  });
+
   it("uses runtime-only credentials when delayed webhook startup resolves config", async () => {
     const config = await createLocalMockConfig("whatsapp", "/whatsapp/webhook");
     delete config.whatsapp!.appSecret;

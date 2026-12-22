@@ -30,6 +30,14 @@ function endpointFromDetails(details: string[]): string {
 }
 
 describe("Microsoft Teams webhook authentication", () => {
+  it("rejects a blank direct app ID", async () => {
+    const config = await createLocalMockConfig("msteams", "/msteams/webhook");
+    config.msteams!.appId = "";
+    expect(() =>
+      createMsTeamsWebhookAuthenticator(config, { env: { TEAMS_APP_ID: "fallback" } }),
+    ).toThrow(/appId/u);
+  });
+
   it("requires the native msteams activity channel", () => {
     expect(() =>
       normalizeMsTeamsWebhookPayload({

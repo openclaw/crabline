@@ -66,6 +66,20 @@ function createContext(config: ProviderConfig): ProviderContext {
 }
 
 describe("telegram provider", () => {
+  it.each(["userName", "apiUrl"] as const)(
+    "rejects a blank explicit %s instead of using the environment",
+    async (field) => {
+      const config = await createTelegramConfig(0);
+      config.telegram![field] = " ";
+      expect(() =>
+        resolveTelegramAdapterConfig(config, {
+          TELEGRAM_BOT_USERNAME: "fallback",
+          TELEGRAM_API_BASE_URL: "http://localhost",
+        }),
+      ).toThrow(/must not be blank/u);
+    },
+  );
+
   it("resolves local mock config from provider settings and env", () => {
     expect(
       resolveTelegramAdapterConfig(

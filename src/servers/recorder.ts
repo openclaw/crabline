@@ -830,10 +830,18 @@ async function recorderLocalIdentityLockTarget(
   return recorderIdentityLockPath(await serverRecorderUnixLockRoot(currentUserId), fileIdentity);
 }
 
+function recorderLockDirectory(): string | undefined {
+  const root = process.env[RECORDER_LOCK_DIRECTORY_ENV]?.trim();
+  if (root === "") {
+    throw new Error(`${RECORDER_LOCK_DIRECTORY_ENV} must not be blank.`);
+  }
+  return root;
+}
+
 async function recorderIdentityLockTargets(
   fileIdentity: RecorderFileIdentity,
 ): Promise<RecorderLockTarget[]> {
-  const configuredRoot = process.env[RECORDER_LOCK_DIRECTORY_ENV]?.trim();
+  const configuredRoot = recorderLockDirectory();
   if (configuredRoot) {
     if (!path.isAbsolute(configuredRoot)) {
       throw new Error(`${RECORDER_LOCK_DIRECTORY_ENV} must be an absolute path.`);
@@ -1640,6 +1648,7 @@ export function createServerRecorder(params: {
   recorderPath: string;
   onEvent: ServerEventObserver | undefined;
 }): ServerRecorder {
+  recorderLockDirectory();
   initializeProcessOwnedLockIdentity();
   const pending = new Set<Promise<RecorderAppendResult>>();
   let closing = false;
