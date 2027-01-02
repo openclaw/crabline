@@ -705,9 +705,28 @@ Manifest fields:
   WebSocket stanzas. Multi-message webhook deliveries use one versioned batch
   line that Crabline's recorder APIs flatten into individual events.
 
-Pass `endpoints.baileysWebSocketUrl` to Baileys as `waWebSocketUrl` when a
-runtime needs to connect through the local provider. Cloud API-compatible
-clients can send text messages through
+The CLI and the default server support Baileys 7.0.1. Pass
+`endpoints.baileysWebSocketUrl` as `waWebSocketUrl` to that client.
+
+For Baileys clients with `noiseCertificateRoot` support, start the server
+in Node.js and pass its socket options together to your local test client.
+
+```js
+import { startWhatsAppServer } from "@openclaw/crabline";
+import { makeWASocket } from "baileys";
+
+const server = await startWhatsAppServer({ baileysNoiseRoot: "local" });
+const socket = makeWASocket({ auth: testAuth, ...server.baileysSocketOptions });
+```
+
+Use a synthetic Baileys auth state for `testAuth`. The options pair the
+loopback WebSocket URL with this server's public test root. Keep them
+together and never use the test root with a real provider. Each server gets
+a fresh root. Close the socket with `socket.end(undefined)` and run
+`await server.close()` when the test finishes. Baileys 7.3.1 requires HTTPS
+for media downloads, so use 7.0.1 for the local HTTP audio fixtures.
+
+Cloud API-compatible clients can send text messages through
 `POST /v25.0/<phone-number-id>/messages` with a bearer token. The local server completes
 the Baileys Noise handshake, serves bootstrap/device/prekey queries, and records
 encrypted outbound WebSocket stanzas. Direct `msg` and `pkmsg` text sends are
