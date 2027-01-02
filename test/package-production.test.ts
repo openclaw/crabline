@@ -442,7 +442,7 @@ describe("production package", () => {
       await fs.writeFile(
         path.join(consumerDirectory, "consumer.ts"),
         [
-          'import { startCrablineServer } from "@openclaw/crabline";',
+          'import { startCrablineServer, startWhatsAppServer } from "@openclaw/crabline";',
           `import type { ${PUBLIC_TYPE_EXPORTS.join(", ")} } from "@openclaw/crabline";`,
           "const start: typeof startCrablineServer = startCrablineServer;",
           `type PublicTypes = [${PUBLIC_TYPE_EXPORTS.join(", ")}];`,
@@ -450,6 +450,12 @@ describe("production package", () => {
           "declare const adapter: StartedOpenClawCrablineAdapter;",
           "declare const slack: StartedSlackServer;",
           "declare const server: StartedCrablineServer;",
+          "declare const manifest: WhatsAppServerManifest;",
+          "const legacy: StartedWhatsAppServer = { manifest, close: async () => {} };",
+          "const direct = await startWhatsAppServer({ baileysNoiseRoot: 'local' });",
+          "const routed = await startCrablineServer({ channel: 'whatsapp' });",
+          "const urls: string[] = [direct.baileysSocketOptions.waWebSocketUrl, routed.baileysSocketOptions.waWebSocketUrl];",
+          "void legacy; void urls;",
           "const signal = new AbortController().signal;",
           "const context = { baseUrl: 'http://127.0.0.1:2468', cfg: {}, signal };",
           "const optionalBinding: Promise<void> | undefined = adapter.bindGateway?.(context);",

@@ -1,7 +1,36 @@
 import { Buffer } from "node:buffer";
+import { Curve, type KeyPair } from "./crypto.js";
 
 type BytesField = Buffer | undefined;
 const MAX_PROTOBUF_GROUP_DEPTH = 64;
+
+export type BaileysTestIdentity = {
+  certificateChain: Buffer;
+  rootPublicKey: Buffer;
+  staticKey: KeyPair;
+};
+
+function issueTestCertificate(serial: number, issuer: KeyPair, subject: KeyPair): Buffer {
+  const details = new ProtoWriter();
+  details.uint32Field(1, serial);
+  details.uint32Field(2, serial - 1);
+  details.bytesField(3, subject.public);
+  const encoded = details.finish();
+  const certificate = new ProtoWriter();
+  certificate.bytesField(1, encoded);
+  certificate.bytesField(2, Curve.sign(issuer.private, encoded));
+  return certificate.finish();
+}
+
+export function createBaileysTestIdentity(): BaileysTestIdentity {
+  const root = Curve.generateKeyPair();
+  const intermediate = Curve.generateKeyPair();
+  const staticKey = Curve.generateKeyPair();
+  const chain = new ProtoWriter();
+  chain.bytesField(1, issueTestCertificate(2, intermediate, staticKey));
+  chain.bytesField(2, issueTestCertificate(1, root, intermediate));
+  return { certificateChain: chain.finish(), rootPublicKey: root.public, staticKey };
+}
 
 export type HandshakeMessage = {
   clientFinish?: {
@@ -356,8 +385,12 @@ class ProtoWriter {
   readonly #parts: Buffer[] = [];
 
   boolField(field: number, value: boolean): void {
+    this.uint32Field(field, value ? 1 : 0);
+  }
+
+  uint32Field(field: number, value: number): void {
     this.uint32(field << 3);
-    this.uint32(value ? 1 : 0);
+    this.uint32(value);
   }
 
   bytesField(field: number, value: Uint8Array): void {

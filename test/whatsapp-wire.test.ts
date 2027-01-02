@@ -26,6 +26,7 @@ import {
   signedKeyPair,
 } from "../src/servers/whatsapp-wire/crypto.js";
 import {
+  createBaileysTestIdentity,
   decodeHandshakeMessage,
   encodeHandshakeMessage,
   type HandshakeMessage,
@@ -459,6 +460,27 @@ describe("WhatsApp WebSocket message processing", () => {
 });
 
 describe("WhatsApp handshake protobufs", () => {
+  it("binds the mock server key to its own Noise root with a Baileys-readable chain", () => {
+    const { certificateChain, rootPublicKey, staticKey } = createBaileysTestIdentity();
+    const { intermediate, leaf } = proto.CertChain.decode(certificateChain);
+    if (!intermediate?.details || !intermediate.signature || !leaf?.details || !leaf.signature) {
+      throw new Error("Missing local WhatsApp certificate.");
+    }
+
+    const issuer = proto.CertChain.NoiseCertificate.Details.decode(intermediate.details);
+    const server = proto.CertChain.NoiseCertificate.Details.decode(leaf.details);
+    if (!issuer.key || !server.key) {
+      throw new Error("Missing local WhatsApp certificate key.");
+    }
+    expect(issuer).toMatchObject({ issuerSerial: 0, serial: 1 });
+    expect(server).toMatchObject({ issuerSerial: issuer.serial, serial: 2 });
+    expect(Buffer.from(server.key)).toEqual(staticKey.public);
+    expect(BaileysCurve.verify(rootPublicKey, intermediate.details, intermediate.signature)).toBe(
+      true,
+    );
+    expect(BaileysCurve.verify(issuer.key, leaf.details, leaf.signature)).toBe(true);
+  });
+
   const variants: Array<{
     baileys: proto.IHandshakeMessage;
     message: HandshakeMessage;

@@ -234,6 +234,10 @@ For a startup check, `--once` prints the manifest and immediately shuts down.
 [Feishu](docs/channel-setup.md#feishu-programmatic) is available through
 `startFeishuServer` in Node.js. It has no `serve` command.
 
+For a Baileys client that verifies the server key, start the [local WhatsApp
+server](docs/channel-setup.md#whatsapp) with `baileysNoiseRoot: "local"` and
+pass the returned `baileysSocketOptions` to the test client.
+
 ### Credentials and readiness
 
 Keep the JSON manifest private. Both `--json` and `--show-secrets` print

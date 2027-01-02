@@ -319,6 +319,36 @@ afterEach(async () => {
 });
 
 describe("whatsapp local provider server", () => {
+  it("offers a fresh public Noise root only to opted-in local Baileys clients", async () => {
+    const legacy = await startWhatsAppServer();
+    servers.push(legacy);
+    expect(legacy.baileysSocketOptions).toEqual({
+      waWebSocketUrl: legacy.manifest.endpoints.baileysWebSocketUrl,
+    });
+
+    const roots = new Set<string>();
+    for (let index = 0; index < 2; index += 1) {
+      const server = await startWhatsAppServer({ baileysNoiseRoot: "local" });
+      servers.push(server);
+      const { noiseCertificateRoot, waWebSocketUrl } = server.baileysSocketOptions;
+      expect(waWebSocketUrl).toBe(server.manifest.endpoints.baileysWebSocketUrl);
+      if (!noiseCertificateRoot) {
+        throw new Error("Missing local WhatsApp Noise root.");
+      }
+      expect(Object.keys(noiseCertificateRoot)).toEqual(["publicKey"]);
+      expect(noiseCertificateRoot.publicKey).toHaveLength(32);
+      expect(server.manifest).not.toHaveProperty("baileysSocketOptions");
+      roots.add(Buffer.from(noiseCertificateRoot.publicKey).toString("base64"));
+    }
+    expect(roots.size).toBe(2);
+  });
+
+  it("rejects unknown Noise root modes before startup", async () => {
+    await expect(startWhatsAppServer({ baileysNoiseRoot: "other" as "local" })).rejects.toThrow(
+      "baileysNoiseRoot must be local",
+    );
+  });
+
   it("accepts only the exact Cloud API bearer token", async () => {
     const server = await startWhatsAppServer({ accessToken: "fake" });
     servers.push(server);

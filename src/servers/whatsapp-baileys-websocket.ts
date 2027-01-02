@@ -25,7 +25,11 @@ import {
   S_WHATSAPP_NET,
   type BinaryNode,
 } from "./whatsapp-wire/binary-node.js";
-import { decodeHandshakeMessage, encodeHandshakeMessage } from "./whatsapp-wire/handshake.js";
+import {
+  decodeHandshakeMessage,
+  encodeHandshakeMessage,
+  type BaileysTestIdentity,
+} from "./whatsapp-wire/handshake.js";
 import { KEY_BUNDLE_TYPE, xmppPreKey, xmppSignedPreKey } from "./whatsapp-wire/signal.js";
 import { WebSocket, WebSocketServer, type ServerOptions } from "ws";
 import type { ServerRequestEvent } from "./http.js";
@@ -83,6 +87,7 @@ export type WhatsAppBaileysWebSocketServerParams = {
   accessToken: string;
   appendEvent(event: ServerRequestEvent): Promise<void>;
   httpServer: Server;
+  identity?: BaileysTestIdentity | undefined;
   maxPendingInboundMessages?: number | undefined;
   messageAcceptanceTimeoutMs?: number | undefined;
   path: string;
@@ -1051,7 +1056,6 @@ class BaileysNoiseServer {
   #hash: NodeBuffer;
   #salt: NodeBuffer;
   #serverEphemeralKey: KeyPair | undefined;
-  #serverStaticKey: KeyPair | undefined;
   #transport: TransportState | undefined;
 
   constructor() {
@@ -1087,7 +1091,7 @@ class BaileysNoiseServer {
     this.#transport = new TransportState(readKey, writeKey);
   }
 
-  createServerHello(frame: Uint8Array): NodeBuffer {
+  createServerHello(frame: Uint8Array, identity: BaileysTestIdentity | undefined): NodeBuffer {
     const message = decodeHandshakeMessage(frame);
     const clientHello = message.clientHello;
     if (!clientHello?.ephemeral) {
@@ -1096,12 +1100,12 @@ class BaileysNoiseServer {
 
     this.#authenticate(clientHello.ephemeral);
     this.#serverEphemeralKey = Curve.generateKeyPair();
-    this.#serverStaticKey = Curve.generateKeyPair();
+    const serverStaticKey = identity?.staticKey ?? Curve.generateKeyPair();
     this.#authenticate(this.#serverEphemeralKey.public);
     this.#mixIntoKey(Curve.sharedKey(this.#serverEphemeralKey.private, clientHello.ephemeral));
-    const staticKey = this.#encrypt(this.#serverStaticKey.public);
-    this.#mixIntoKey(Curve.sharedKey(this.#serverStaticKey.private, clientHello.ephemeral));
-    const payload = this.#encrypt(WHATSAPP_NOISE_CERT_CHAIN);
+    const staticKey = this.#encrypt(serverStaticKey.public);
+    this.#mixIntoKey(Curve.sharedKey(serverStaticKey.private, clientHello.ephemeral));
+    const payload = this.#encrypt(identity?.certificateChain ?? WHATSAPP_NOISE_CERT_CHAIN);
     return encodeLengthPrefixed(
       encodeHandshakeMessage({
         serverHello: {
@@ -1170,6 +1174,7 @@ class WhatsAppBaileysWebSocketSession {
     private readonly socket: WebSocket,
     private readonly params: {
       appendEvent(event: ServerRequestEvent): Promise<void>;
+      identity: BaileysTestIdentity | undefined;
       path: string;
       onOpen(session: WhatsAppBaileysWebSocketSession): void;
       selfJid: string;
@@ -1218,7 +1223,10 @@ class WhatsAppBaileysWebSocketSession {
   async #handleMessage(data: WhatsAppWebSocketRawData): Promise<void> {
     for (const frame of this.#noise.decodeFrames(data)) {
       if (this.#handshakeState === "client-hello") {
-        await sendWhatsAppWebSocketPayload(this.socket, this.#noise.createServerHello(frame));
+        await sendWhatsAppWebSocketPayload(
+          this.socket,
+          this.#noise.createServerHello(frame, this.params.identity),
+        );
         this.#handshakeState = "client-finish";
         continue;
       }
@@ -1651,6 +1659,7 @@ export function attachWhatsAppBaileysWebSocketServer(
   wss.on("connection", (socket: WebSocket) => {
     const session = new WhatsAppBaileysWebSocketSession(socket, {
       appendEvent: params.appendEvent,
+      identity: params.identity,
       onOpen: () => {
         void flushPendingMessages();
       },

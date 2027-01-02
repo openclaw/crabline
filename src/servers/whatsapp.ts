@@ -36,6 +36,7 @@ import {
   canonicalizeWhatsAppUserJid,
   isWhatsAppGroupJid,
 } from "./whatsapp-jid.js";
+import { createBaileysTestIdentity } from "./whatsapp-wire/handshake.js";
 
 const WHATSAPP_CLOUD_RECIPIENT_RE = /^\d{7,15}$/u;
 const WHATSAPP_GRAPH_VERSION_RE = /^v\d+\.\d+$/u;
@@ -107,9 +108,17 @@ export type StartedWhatsAppServer = {
   manifest: WhatsAppServerManifest;
 };
 
+type WhatsAppServerWithSocketOptions = StartedWhatsAppServer & {
+  baileysSocketOptions: {
+    noiseCertificateRoot?: { publicKey: Uint8Array };
+    waWebSocketUrl: string;
+  };
+};
+
 export type StartWhatsAppServerParams = {
   accessToken?: string | undefined;
   adminToken?: string | undefined;
+  baileysNoiseRoot?: "local" | undefined;
   displayPhoneNumber?: string | undefined;
   graphVersion?: string | undefined;
   host?: string | undefined;
@@ -918,7 +927,7 @@ async function handleRequest(params: { request: IncomingMessage; state: WhatsApp
 
 export async function startWhatsAppServer(
   params: StartWhatsAppServerParams = {},
-): Promise<StartedWhatsAppServer> {
+): Promise<WhatsAppServerWithSocketOptions> {
   const host = params.host ?? "127.0.0.1";
   if (!isLoopbackHost(host)) {
     throw new Error(
@@ -936,6 +945,9 @@ export async function startWhatsAppServer(
     (!params.adminToken.trim() || params.adminToken !== params.adminToken.trim())
   ) {
     throw new Error("WhatsApp adminToken must not be empty or whitespace-padded.");
+  }
+  if (params.baileysNoiseRoot !== undefined && params.baileysNoiseRoot !== "local") {
+    throw new Error("WhatsApp baileysNoiseRoot must be local when provided.");
   }
   const graphVersion = params.graphVersion ?? DEFAULT_GRAPH_VERSION;
   if (!WHATSAPP_GRAPH_VERSION_RE.test(graphVersion)) {
@@ -972,6 +984,7 @@ export async function startWhatsAppServer(
     recorderPath,
     selfJid,
   };
+  const identity = params.baileysNoiseRoot === "local" ? createBaileysTestIdentity() : undefined;
   const httpServer = await startHttpJsonServer({
     handle: (request) => handleRequest({ request, state }),
     handleError: (error) => {
@@ -1008,6 +1021,7 @@ export async function startWhatsAppServer(
     accessToken: state.accessToken,
     appendEvent: state.recorder.record,
     httpServer: httpServer.server,
+    identity,
     maxPendingInboundMessages,
     messageAcceptanceTimeoutMs: params.messageAcceptanceTimeoutMs,
     path: "/ws/chat",
@@ -1031,6 +1045,10 @@ export async function startWhatsAppServer(
   }
   state.prepareInboundMessage = (message) => baileysWebSocketServer.prepareInboundMessage(message);
   return {
+    baileysSocketOptions: {
+      ...(identity && { noiseCertificateRoot: { publicKey: identity.rootPublicKey } }),
+      waWebSocketUrl: baileysWebSocketUrl,
+    },
     close: createServerClose(
       state.recorder,
       async () => {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Let local WhatsApp tests opt in to a per-server Noise root for Baileys clients that verify the server key. The CLI and existing 7.0.1 fixtures keep their current behavior.
+
 ## 0.2.6 - 2026-12-22
 
 **Highlights:** Crabline rejects blank targets and stops the suite before the first message if any fixture ID is blank or unknown. #420
