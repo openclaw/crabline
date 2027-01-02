@@ -236,7 +236,9 @@ For a startup check, `--once` prints the manifest and immediately shuts down.
 
 For a Baileys client that verifies the server key, start the [local WhatsApp
 server](docs/channel-setup.md#whatsapp) with `baileysNoiseRoot: "local"` and
-pass the returned `baileysSocketOptions` to the test client.
+pass the returned `baileysSocketOptions` to the test client. For local media
+downloads on newer clients, use the TLS setup and explicit media host in the
+same guide.
 
 ### Credentials and readiness
 

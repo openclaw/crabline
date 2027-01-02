@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { BlockList, isIP } from "node:net";
+import { BlockList, isIP, type Socket } from "node:net";
 import { CrablineError } from "../core/errors.js";
 
 export type ServerRequestEvent = {
@@ -442,15 +442,41 @@ export function createServerClose(
     })());
 }
 
+function trackTlsHandshakes(server: Server): () => void {
+  const pending = new Map<string, Socket>();
+  const endpoint = (socket: Socket) =>
+    `${socket.localAddress}:${socket.localPort}/${socket.remoteAddress}:${socket.remotePort}`;
+
+  server.on("connection", (socket) => {
+    const key = endpoint(socket);
+    pending.set(key, socket);
+    socket.once("close", () => {
+      if (pending.get(key) === socket) {
+        pending.delete(key);
+      }
+    });
+  });
+  server.on("secureConnection", (socket: Socket) => {
+    pending.delete(endpoint(socket));
+  });
+  return () => {
+    for (const socket of pending.values()) {
+      socket.destroy();
+    }
+  };
+}
+
 export function closeServer(
   server: Server,
   graceMs = DEFAULT_SERVER_SHUTDOWN_GRACE_MS,
+  closePendingTls?: () => void,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const closeIdleInterval = setInterval(() => server.closeIdleConnections(), 25);
     closeIdleInterval.unref();
     const forceCloseTimer = setTimeout(() => {
       server.closeAllConnections();
+      closePendingTls?.();
     }, graceMs);
     forceCloseTimer.unref();
     server.close((error) => {
@@ -525,6 +551,8 @@ export async function startHttpJsonServer(params: {
     void handleRequest(request, response);
   };
   const server = params.tls ? createHttpsServer(params.tls, listener) : createServer(listener);
+  const closePendingTls = params.tls && trackTlsHandshakes(server);
+  const close = () => closeServer(server, DEFAULT_SERVER_SHUTDOWN_GRACE_MS, closePendingTls);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(params.port, params.host, () => {
@@ -541,15 +569,13 @@ export async function startHttpJsonServer(params: {
   try {
     assertLoopbackBindAddress(params.host, address.address, params.serverName);
   } catch (error) {
-    await closeServer(server);
+    await close();
     throw error;
   }
   const advertisedHost = advertisedHostForBindAddress(params.host, address.address);
   return {
     baseUrl: `${params.tls ? "https" : "http"}://${formatUrlHost(advertisedHost)}:${address.port}`,
-    async close() {
-      await closeServer(server);
-    },
+    close,
     server,
   };
 }

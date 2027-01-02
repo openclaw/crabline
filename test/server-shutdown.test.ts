@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { request } from "node:http";
 import { connect, type Socket } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
@@ -8,6 +9,7 @@ import {
   type StartedCrablineServer,
 } from "../src/index.js";
 import { startHttpJsonServer } from "../src/servers/http.js";
+import { FEISHU_TEST_CERTIFICATE, FEISHU_TEST_KEY } from "./fixtures/feishu-tls.js";
 
 const servers: StartedCrablineServer[] = [];
 const sockets: Socket[] = [];
@@ -48,6 +50,31 @@ describe("provider server shutdown", () => {
 
     expect(Date.now() - startedAt).toBeLessThan(1_000);
     await requestClosed;
+  });
+
+  it("closes accepted TLS connections still waiting for a handshake at shutdown", async () => {
+    const server = await startHttpJsonServer({
+      host: "127.0.0.1",
+      port: 0,
+      serverName: "shutdown test",
+      tls: { key: FEISHU_TEST_KEY, cert: FEISHU_TEST_CERTIFICATE },
+      handle: async () => new Response(),
+    });
+    const url = new URL(server.baseUrl);
+    const accepted = once(server.server, "connection");
+    const socket = connect(Number(url.port), url.hostname);
+    let closing: Promise<void> | undefined;
+    try {
+      await Promise.all([accepted, once(socket, "connect")]);
+      const startedAt = Date.now();
+      closing = server.close();
+      await Promise.all([closing, waitForSocketClose(socket)]);
+      expect(Date.now() - startedAt).toBeLessThan(1_000);
+      expect(socket.destroyed).toBe(true);
+    } finally {
+      socket.destroy();
+      await (closing ?? server.close());
+    }
   });
 
   it("terminates unresponsive Mattermost and WhatsApp WebSockets after the grace", async () => {

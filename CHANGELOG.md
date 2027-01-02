@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Close pending TLS handshakes when the WhatsApp or Feishu test server reaches its shutdown deadline.
+
+- Support opt-in HTTPS and secure WebSockets for local WhatsApp audio tests. Baileys can download encrypted audio from the test server's own host and port.
+
 - Let local WhatsApp tests opt in to a per-server Noise root for Baileys clients that verify the server key. The CLI and existing 7.0.1 fixtures keep their current behavior.
 
 ## 0.2.6 - 2026-12-22
