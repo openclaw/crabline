@@ -104,12 +104,15 @@ export type WhatsAppServerManifest = {
 };
 
 export type StartedWhatsAppServer = {
+  close(): Promise<void>;
+  manifest: WhatsAppServerManifest;
+};
+
+type WhatsAppServerWithSocketOptions = StartedWhatsAppServer & {
   baileysSocketOptions: {
     noiseCertificateRoot?: { publicKey: Uint8Array };
     waWebSocketUrl: string;
   };
-  close(): Promise<void>;
-  manifest: WhatsAppServerManifest;
 };
 
 export type StartWhatsAppServerParams = {
@@ -924,7 +927,7 @@ async function handleRequest(params: { request: IncomingMessage; state: WhatsApp
 
 export async function startWhatsAppServer(
   params: StartWhatsAppServerParams = {},
-): Promise<StartedWhatsAppServer> {
+): Promise<WhatsAppServerWithSocketOptions> {
   const host = params.host ?? "127.0.0.1";
   if (!isLoopbackHost(host)) {
     throw new Error(

@@ -119,7 +119,7 @@ export function startCrablineServer(
 ): Promise<StartedTelegramServer>;
 export function startCrablineServer(
   params: StartWhatsAppServerParams & { channel: "whatsapp" },
-): Promise<StartedWhatsAppServer>;
+): ReturnType<typeof startWhatsAppServer>;
 export function startCrablineServer(
   params: StartZaloServerParams & { channel: "zalo" },
 ): Promise<StartedZaloServer>;
