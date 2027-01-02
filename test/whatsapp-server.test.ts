@@ -13,10 +13,11 @@ import {
   jidEncode,
   makeCacheableSignalKeyStore,
   makeWASocket,
-  type AuthenticationCreds,
+  type WAMessage,
   type SignalDataSet,
   type SignalDataTypeMap,
 } from "baileys";
+import * as legacyBaileys from "baileys-legacy";
 import {
   ProtocolAddress,
   SessionBuilder,
@@ -228,34 +229,46 @@ function padSignalMessage(message: Buffer): Buffer {
   return Buffer.concat([message, Buffer.from([1])]);
 }
 
+const testSocketDefaults = {
+  browser: ["crabline", "test", "1.0"],
+  connectTimeoutMs: 2_000,
+  defaultQueryTimeoutMs: 750,
+  fireInitQueries: false,
+  keepAliveIntervalMs: 10_000,
+  logger: silentLogger,
+  markOnlineOnConnect: false,
+  printQRInTerminal: false,
+  syncFullHistory: false,
+  version: [2, 3000, 1035194821],
+} satisfies Partial<Parameters<typeof makeWASocket>[0]>;
+
+const testAccount = { id: "15550000001:0@s.whatsapp.net", name: "Crabline Test Bot" };
+
+function createLegacyBaileysTestSocket(server: {
+  manifest: { endpoints: { baileysWebSocketUrl: string } };
+}) {
+  return legacyBaileys.makeWASocket({
+    ...testSocketDefaults,
+    auth: {
+      creds: { ...legacyBaileys.initAuthCreds(), me: { ...testAccount } },
+      keys: legacyBaileys.makeCacheableSignalKeyStore(createMemorySignalStore(), silentLogger),
+    },
+    waWebSocketUrl: server.manifest.endpoints.baileysWebSocketUrl,
+  });
+}
+
 function createBaileysTestSocket(
-  server: { manifest: { endpoints: { baileysWebSocketUrl: string } } },
+  server: Awaited<ReturnType<typeof startWhatsAppServer>>,
   options: { agent?: HttpsAgent; fireInitQueries?: boolean } = {},
 ) {
-  const creds: AuthenticationCreds = {
-    ...initAuthCreds(),
-    me: {
-      id: "15550000001:0@s.whatsapp.net",
-      name: "Crabline Test Bot",
-    },
-  };
   return makeWASocket({
-    ...(options.agent && { agent: options.agent }),
+    ...testSocketDefaults,
+    ...server.baileysSocketOptions,
+    ...options,
     auth: {
-      creds,
+      creds: { ...initAuthCreds(), me: { ...testAccount } },
       keys: makeCacheableSignalKeyStore(createMemorySignalStore(), silentLogger),
     },
-    browser: ["crabline", "test", "1.0"],
-    connectTimeoutMs: 2_000,
-    defaultQueryTimeoutMs: 750,
-    fireInitQueries: options.fireInitQueries ?? false,
-    keepAliveIntervalMs: 10_000,
-    logger: silentLogger,
-    markOnlineOnConnect: false,
-    printQRInTerminal: false,
-    syncFullHistory: false,
-    waWebSocketUrl: server.manifest.endpoints.baileysWebSocketUrl,
-    version: [2, 3000, 1035194821],
   });
 }
 
@@ -458,6 +471,7 @@ describe("whatsapp local provider server", () => {
     recorderIo.entered = markRecorderStarted;
     recorderIo.blocked = recorderBlocked;
     const server = await startWhatsAppServer({
+      baileysNoiseRoot: "local",
       recorderPath,
     });
     const socket = createBaileysTestSocket(server);
@@ -498,6 +512,7 @@ describe("whatsapp local provider server", () => {
     let closing: Promise<void> | undefined;
     let closed = false;
     const server = await startWhatsAppServer({
+      baileysNoiseRoot: "local",
       recorderPath: path.join(directory, "observer-close.jsonl"),
       async onEvent(event) {
         if (event.method === "WEBSOCKET") {
@@ -551,7 +566,7 @@ describe("whatsapp local provider server", () => {
       path: "/ws/chat",
       selfJid: "15550000001:0@s.whatsapp.net",
     });
-    let socket: ReturnType<typeof createBaileysTestSocket> | undefined;
+    let socket: ReturnType<typeof createLegacyBaileysTestSocket> | undefined;
     let closing: Promise<void> | undefined;
     process.on("unhandledRejection", onUnhandled);
     try {
@@ -566,7 +581,7 @@ describe("whatsapp local provider server", () => {
       if (!address || typeof address === "string") {
         throw new Error("Missing loopback WhatsApp test address.");
       }
-      socket = createBaileysTestSocket({
+      socket = createLegacyBaileysTestSocket({
         manifest: {
           endpoints: {
             baileysWebSocketUrl: `ws://127.0.0.1:${address.port}/ws/chat?access_token=recorder-cancellation`,
@@ -613,6 +628,7 @@ describe("whatsapp local provider server", () => {
     });
     const acceptanceBlocked = new Promise<void>(() => undefined);
     const server = await startWhatsAppServer({
+      baileysNoiseRoot: "local",
       messageAcceptanceTimeoutMs: 100,
       onEvent: async (event) => {
         if (event.method === "WEBSOCKET" && "accepted" in event && event.accepted === true) {
@@ -2899,8 +2915,9 @@ describe("whatsapp local provider server", () => {
     await expect(closed).resolves.toBeUndefined();
   });
 
-  it("pairs the audio direct path with the authenticated HTTPS fixture on loopback", async () => {
+  it("downloads and decodes loopback HTTPS audio through the current Baileys client", async () => {
     const server = await startWhatsAppServer({
+      baileysNoiseRoot: "local",
       selfJid: "15550000001:0@s.whatsapp.net",
       tls: { cert: FEISHU_TEST_CERTIFICATE, key: FEISHU_TEST_KEY },
     });
@@ -2908,7 +2925,7 @@ describe("whatsapp local provider server", () => {
     const agent = new HttpsAgent({ ca: FEISHU_TEST_CERTIFICATE });
     const socket = createBaileysTestSocket(server, { agent });
     try {
-      const messages: BaileysUpsertMessage[] = [];
+      const messages: WAMessage[] = [];
       socket.ev.on("messages.upsert", (event) => messages.push(...event.messages));
       await socket.waitForConnectionUpdate(async ({ connection }) => connection === "open");
       const inbound = await requestHttp({
@@ -2927,10 +2944,11 @@ describe("whatsapp local provider server", () => {
         url: server.manifest.endpoints.adminInboundUrl,
       });
       expect(inbound.status).toBe(200);
-      const audio = () => messages.find((m) => m.message?.audioMessage)?.message?.audioMessage;
+      const audio = () => messages.find((m) => m.message?.audioMessage);
       await waitForCondition(() => !!audio(), "Baileys TLS audio");
-      const received = audio();
-      if (!received?.directPath || !received.url) {
+      const upsert = audio();
+      const received = upsert?.message?.audioMessage;
+      if (!upsert || !received?.directPath || !received.url) {
         throw new Error("Missing TLS audio download fields.");
       }
       const origin = new URL(server.manifest.baseUrl);
@@ -2946,18 +2964,25 @@ describe("whatsapp local provider server", () => {
       });
       expect(response.status).toBe(200);
       expect(response.headers["content-type"]).toBe("application/octet-stream");
+      const decoded = await downloadMediaMessage(
+        upsert,
+        "buffer",
+        { agent, host: origin.host },
+        { logger: silentLogger, reuploadRequest: socket.updateMediaMessage },
+      );
+      expect(decoded).toEqual(Buffer.from("OggS"));
     } finally {
       socket.end(undefined);
       agent.destroy();
     }
   });
 
-  it("delivers OpenClaw bridge OGG audio through the real Baileys media path", async () => {
+  it("delivers OpenClaw bridge OGG audio through the Baileys 7.0.1 HTTP media path", async () => {
     const server = await startWhatsAppServer({
       selfJid: "15550000001:0@s.whatsapp.net",
     });
     servers.push(server);
-    const socket = createBaileysTestSocket(server);
+    const socket = createLegacyBaileysTestSocket(server);
     const connectionUpdates: unknown[] = [];
     const messageUpserts: BaileysMessagesUpsertEvent[] = [];
     socket.ev.on("connection.update", (update) => {
@@ -3071,8 +3096,8 @@ describe("whatsapp local provider server", () => {
         createHash("sha256").update(audio).digest(),
       );
 
-      const downloaded = await downloadMediaMessage(
-        received as Parameters<typeof downloadMediaMessage>[0],
+      const downloaded = await legacyBaileys.downloadMediaMessage(
+        received as Parameters<typeof legacyBaileys.downloadMediaMessage>[0],
         "buffer",
         {},
         {
@@ -3230,6 +3255,7 @@ describe("whatsapp local provider server", () => {
     const directory = await createTempDir();
     directories.push(directory);
     const server = await startWhatsAppServer({
+      baileysNoiseRoot: "local",
       recorderPath: path.join(directory, "whatsapp.jsonl"),
       selfJid: "15550000001:0@s.whatsapp.net",
     });
@@ -3472,6 +3498,7 @@ describe("whatsapp local provider server", () => {
     const directory = await createTempDir();
     directories.push(directory);
     const server = await startWhatsAppServer({
+      baileysNoiseRoot: "local",
       recorderPath: path.join(directory, "whatsapp-multi-session.jsonl"),
       selfJid: "15550000001:0@s.whatsapp.net",
     });
@@ -3559,6 +3586,7 @@ describe("whatsapp local provider server", () => {
     const directory = await createTempDir();
     directories.push(directory);
     const server = await startWhatsAppServer({
+      baileysNoiseRoot: "local",
       maxPendingInboundMessages: 1,
       recorderPath: path.join(directory, "whatsapp-delivery-failure.jsonl"),
       selfJid: "15550000001:0@s.whatsapp.net",

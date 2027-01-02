@@ -19,7 +19,7 @@ import type {
 } from "../src/index.js";
 
 const execFileAsync = promisify(execFile);
-const DEV_ONLY_RUNTIME_PACKAGES = ["@larksuiteoapi/node-sdk", "baileys"] as const;
+const DEV_ONLY_RUNTIME_PACKAGES = ["@larksuiteoapi/node-sdk", "baileys", "baileys-legacy"] as const;
 type ReleasedStartedOpenClawCrablineAdapter = OpenClawCrablineGatewayBinding & {
   close(): Promise<void>;
   createAgentDelivery(params: { target: string }): OpenClawCrablineAgentDelivery;
@@ -240,7 +240,7 @@ describe("production package", () => {
     expect(files).toContain("LICENSE");
     expect(files.some((file) => file.startsWith("node_modules/"))).toBe(false);
     expect(files.some((file) => file.startsWith("test/"))).toBe(false);
-    expect(files.some((file) => /(^|\/)baileys(\/|$)/u.test(file))).toBe(false);
+    expect(files.some((file) => /(^|\/)baileys(?:-legacy)?(\/|$)/u.test(file))).toBe(false);
 
     const packedFixtures = files.filter(
       (file) => file.startsWith("fixtures/") && /\.ya?ml$/u.test(file),
