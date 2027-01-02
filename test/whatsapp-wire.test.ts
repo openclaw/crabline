@@ -117,7 +117,7 @@ describe("WhatsApp X25519 agreement", () => {
       "failed during derivation",
     );
     expect(() => BaileysCurve.sharedKey(RFC_7748_ALICE_PRIVATE, Buffer.alloc(32))).toThrow(
-      "failed during derivation",
+      "Curve25519 cryptographic operation failed",
     );
   });
 

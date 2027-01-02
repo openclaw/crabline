@@ -12,7 +12,7 @@ import {
   type SignalDataTypeMap,
   type SignalKeyStore,
 } from "baileys";
-import { startWhatsAppServer, type StartedWhatsAppServer } from "../../src/servers/whatsapp.js";
+import { startWhatsAppServer } from "../../src/servers/whatsapp.js";
 import type { ServerRequestEvent } from "../../src/servers/http.js";
 import { WHATSAPP_BINARY_NODE_MAX_DECOMPRESSED_BYTES } from "../../src/servers/whatsapp-wire/binary-node.js";
 import { createTempDir, disposeTempDir } from "../test-helpers.js";
@@ -229,13 +229,14 @@ async function run() {
   const clientClosed = fence();
   let observerStarted = false;
   let observerReleased = false;
-  let server: StartedWhatsAppServer | undefined;
+  let server: Awaited<ReturnType<typeof startWhatsAppServer>> | undefined;
   let socket: ReturnType<typeof makeWASocket> | undefined;
   let inflate: ReturnType<typeof holdNativeInflate> | undefined;
   let closeMs: number | undefined;
   let durableRecords = 0;
   try {
     server = await startWhatsAppServer({
+      baileysNoiseRoot: "local",
       recorderPath,
       onEvent(event) {
         if (!isMarker(event)) {
@@ -270,7 +271,7 @@ async function run() {
       markOnlineOnConnect: false,
       printQRInTerminal: false,
       syncFullHistory: false,
-      waWebSocketUrl: server.manifest.endpoints.baileysWebSocketUrl,
+      ...server.baileysSocketOptions,
       version: [2, 3000, 1035194821],
     });
     const clientOpen = fence();

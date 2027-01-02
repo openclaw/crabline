@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Run WhatsApp client tests with Baileys 7.3.1, including HTTPS audio downloads. Keep Baileys 7.0.1 coverage for the default HTTP server.
+
 - Close pending TLS handshakes when the WhatsApp or Feishu test server reaches its shutdown deadline.
 
 - Support opt-in HTTPS and secure WebSockets for local WhatsApp audio tests. Baileys can download encrypted audio from the test server's own host and port.
