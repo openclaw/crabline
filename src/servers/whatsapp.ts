@@ -129,6 +129,7 @@ export type StartWhatsAppServerParams = {
   port?: number | undefined;
   recorderPath?: string | undefined;
   selfJid?: string | undefined;
+  tls?: { key: string | Buffer; cert: string | Buffer } | undefined;
 };
 
 type WhatsAppAdminInboundResult = {
@@ -465,6 +466,7 @@ function createWhatsAppAudioFixture(params: {
   const mediaPath = `/_crabline/media/whatsapp/${encodedMessageId}/${mediaCapability}`;
   return {
     audioMessage: {
+      ...(params.state.baseUrl.startsWith("https://") && { directPath: mediaPath }),
       fileEncSha256: createHash("sha256").update(encrypted).digest(),
       fileLength: params.audio.content.byteLength,
       fileSha256: createHash("sha256").update(params.audio.content).digest(),
@@ -930,9 +932,7 @@ export async function startWhatsAppServer(
 ): Promise<WhatsAppServerWithSocketOptions> {
   const host = params.host ?? "127.0.0.1";
   if (!isLoopbackHost(host)) {
-    throw new Error(
-      "WhatsApp server requires a loopback host because its HTTP and WebSocket endpoints carry credentials over cleartext.",
-    );
+    throw new Error("WhatsApp server requires a loopback host, including when TLS is enabled.");
   }
   if (
     params.accessToken !== undefined &&
@@ -1007,6 +1007,7 @@ export async function startWhatsAppServer(
     host,
     port: params.port ?? 0,
     serverName: "WhatsApp",
+    tls: params.tls,
   });
   const baseUrl = httpServer.baseUrl;
   state.baseUrl = baseUrl;

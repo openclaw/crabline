@@ -10,6 +10,7 @@ import {
   type StartedCrablineServer,
 } from "../src/index.js";
 import { isLoopbackAddress } from "../src/servers/http.js";
+import { FEISHU_TEST_CERTIFICATE, FEISHU_TEST_KEY } from "./fixtures/feishu-tls.js";
 
 const servers: StartedCrablineServer[] = [];
 
@@ -53,10 +54,16 @@ describe("externally bound provider server credentials", () => {
     expect(second.zalo.manifest.botToken).not.toBe(first.zalo.manifest.botToken);
   });
 
-  it("rejects cleartext WhatsApp listeners on non-loopback hosts", async () => {
+  it("rejects WhatsApp listeners on non-loopback hosts with or without TLS", async () => {
     await expect(startWhatsAppServer({ host: "0.0.0.0" })).rejects.toThrow(
       /requires a loopback host/u,
     );
+    await expect(
+      startWhatsAppServer({
+        host: "0.0.0.0",
+        tls: { cert: FEISHU_TEST_CERTIFICATE, key: FEISHU_TEST_KEY },
+      }),
+    ).rejects.toThrow(/requires a loopback host/u);
   });
 
   it("advertises the resolved loopback address for a loopback hostname", async () => {

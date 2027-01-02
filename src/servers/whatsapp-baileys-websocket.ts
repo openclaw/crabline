@@ -120,6 +120,7 @@ export type WhatsAppBaileysInboundMessage = {
 };
 
 type WhatsAppBaileysAudioMessage = {
+  directPath?: string | undefined;
   fileEncSha256: Buffer;
   fileLength: number;
   fileSha256: Buffer;
@@ -2250,6 +2251,9 @@ function encodePlaintextAudioMessage(audio: WhatsAppBaileysAudioMessage): NodeBu
     encodeVarintProtobufField(6, audio.ptt ? 1 : 0),
     encodeLengthDelimitedProtobufField(7, audio.mediaKey),
     encodeLengthDelimitedProtobufField(8, audio.fileEncSha256),
+    ...(audio.directPath
+      ? [encodeLengthDelimitedProtobufField(9, Buffer.from(audio.directPath, "utf8"))]
+      : []),
     encodeVarintProtobufField(10, audio.mediaKeyTimestamp),
   ];
   return encodeLengthDelimitedProtobufField(8, Buffer.concat(fields));

@@ -236,8 +236,8 @@ Server-backed channels currently include Discord, Mattermost, Matrix, Signal,
 Slack, Telegram, WhatsApp, and Zalo. Loopback binds retain stable local
 credentials for deterministic tests. Non-loopback binds generate fresh provider-shaped
 credentials unless the corresponding credential is supplied.
-WhatsApp is loopback-only because its HTTP and WebSocket endpoints carry bearer
-credentials over cleartext and the built-in server does not terminate TLS.
+WhatsApp is loopback-only, including when a Node.js test enables TLS. The CLI
+and the default server use HTTP and WebSockets without TLS.
 
 Public channel server starters initialize recorder ownership before reporting
 readiness, without creating recorder artifacts or invoking `onEvent`.
@@ -723,8 +723,29 @@ Use a synthetic Baileys auth state for `testAuth`. The options pair the
 loopback WebSocket URL with this server's public test root. Keep them
 together and never use the test root with a real provider. Each server gets
 a fresh root. Close the socket with `socket.end(undefined)` and run
-`await server.close()` when the test finishes. Baileys 7.3.1 requires HTTPS
-for media downloads, so use 7.0.1 for the local HTTP audio fixtures.
+`await server.close()` when the test finishes.
+
+For audio with Baileys 7.2.4 or 7.3.1, provide a test certificate valid for
+`127.0.0.1` and its key. Use an HTTPS agent that trusts that certificate
+for the socket, admin requests and media downloads.
+
+```js
+import { Agent } from "node:https";
+import { downloadMediaMessage, makeWASocket } from "baileys";
+import { startWhatsAppServer } from "@openclaw/crabline";
+
+const agent = new Agent({ ca: cert });
+const server = await startWhatsAppServer({ baileysNoiseRoot: "local", tls: { cert, key } });
+const socket = makeWASocket({ auth: testAuth, agent, ...server.baileysSocketOptions });
+const host = new URL(server.manifest.baseUrl).host;
+const downloadAudio = (message) => downloadMediaMessage(message, "buffer", { agent, host });
+```
+
+Pass the received message from `messages.upsert` to `downloadAudio`. Always
+set `host` from the server handle, including the port. Baileys can otherwise
+send the media path to its default service. TLS fixtures include a WhatsApp
+`directPath` matching the URL. The default HTTP fixture stays URL-only for
+7.0.1. Destroy the agent with `agent.destroy()` during cleanup.
 
 Cloud API-compatible clients can send text messages through
 `POST /v25.0/<phone-number-id>/messages` with a bearer token. The local server completes

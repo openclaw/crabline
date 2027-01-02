@@ -1,12 +1,14 @@
 import fs from "node:fs/promises";
 import { createHash, createHmac, hkdfSync } from "node:crypto";
 import { Agent, createServer } from "node:http";
+import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import { createServer as createNetServer } from "node:net";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { deflateSync } from "node:zlib";
 import {
   downloadMediaMessage,
+  getUrlFromDirectPath,
   initAuthCreds,
   jidEncode,
   makeCacheableSignalKeyStore,
@@ -45,6 +47,7 @@ import {
 import { isWhatsAppMessageIdInUse } from "../src/servers/whatsapp.js";
 import { encodeBinaryNode, type BinaryNode } from "../src/servers/whatsapp-wire/binary-node.js";
 import { Curve, ensureSignalPublicKey, type KeyPair } from "../src/servers/whatsapp-wire/crypto.js";
+import { FEISHU_TEST_CERTIFICATE, FEISHU_TEST_KEY } from "./fixtures/feishu-tls.js";
 import { createTempDir, disposeTempDir, requestHttp, settleCleanup } from "./test-helpers.js";
 
 const servers: StartedWhatsAppServer[] = [];
@@ -99,6 +102,7 @@ type BaileysUpsertMessage = {
   };
   message?: {
     audioMessage?: {
+      directPath?: string | null | undefined;
       fileEncSha256?: Uint8Array | null | undefined;
       fileLength?: unknown;
       fileSha256?: Uint8Array | null | undefined;
@@ -226,7 +230,7 @@ function padSignalMessage(message: Buffer): Buffer {
 
 function createBaileysTestSocket(
   server: { manifest: { endpoints: { baileysWebSocketUrl: string } } },
-  options: { fireInitQueries?: boolean } = {},
+  options: { agent?: HttpsAgent; fireInitQueries?: boolean } = {},
 ) {
   const creds: AuthenticationCreds = {
     ...initAuthCreds(),
@@ -236,6 +240,7 @@ function createBaileysTestSocket(
     },
   };
   return makeWASocket({
+    ...(options.agent && { agent: options.agent }),
     auth: {
       creds,
       keys: makeCacheableSignalKeyStore(createMemorySignalStore(), silentLogger),
@@ -2894,6 +2899,59 @@ describe("whatsapp local provider server", () => {
     await expect(closed).resolves.toBeUndefined();
   });
 
+  it("pairs the audio direct path with the authenticated HTTPS fixture on loopback", async () => {
+    const server = await startWhatsAppServer({
+      selfJid: "15550000001:0@s.whatsapp.net",
+      tls: { cert: FEISHU_TEST_CERTIFICATE, key: FEISHU_TEST_KEY },
+    });
+    servers.push(server);
+    const agent = new HttpsAgent({ ca: FEISHU_TEST_CERTIFICATE });
+    const socket = createBaileysTestSocket(server, { agent });
+    try {
+      const messages: BaileysUpsertMessage[] = [];
+      socket.ev.on("messages.upsert", (event) => messages.push(...event.messages));
+      await socket.waitForConnectionUpdate(async ({ connection }) => connection === "open");
+      const inbound = await requestHttp({
+        agent,
+        body: JSON.stringify({
+          audio: { contentBase64: Buffer.from("OggS").toString("base64"), mimeType: "audio/ogg" },
+          chatJid: "15551234567@s.whatsapp.net",
+          senderJid: "15551234567@s.whatsapp.net",
+        }),
+        headers: {
+          [ADMIN_TOKEN_HEADER]: server.manifest.adminToken,
+          "content-type": "application/json",
+        },
+        method: "POST",
+        requestImpl: httpsRequest,
+        url: server.manifest.endpoints.adminInboundUrl,
+      });
+      expect(inbound.status).toBe(200);
+      const audio = () => messages.find((m) => m.message?.audioMessage)?.message?.audioMessage;
+      await waitForCondition(() => !!audio(), "Baileys TLS audio");
+      const received = audio();
+      if (!received?.directPath || !received.url) {
+        throw new Error("Missing TLS audio download fields.");
+      }
+      const origin = new URL(server.manifest.baseUrl);
+      expect(origin.protocol).toBe("https:");
+      expect(received.directPath).toMatch(/^\/_crabline\/media\/whatsapp\//u);
+      const downloadUrl = getUrlFromDirectPath(received.directPath, origin.host);
+      expect(downloadUrl).toBe(received.url);
+      const response = await requestHttp({
+        agent,
+        method: "GET",
+        requestImpl: httpsRequest,
+        url: downloadUrl,
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers["content-type"]).toBe("application/octet-stream");
+    } finally {
+      socket.end(undefined);
+      agent.destroy();
+    }
+  });
+
   it("delivers OpenClaw bridge OGG audio through the real Baileys media path", async () => {
     const server = await startWhatsAppServer({
       selfJid: "15550000001:0@s.whatsapp.net",
@@ -2975,6 +3033,7 @@ describe("whatsapp local provider server", () => {
       expect(received?.message?.audioMessage?.url).toMatch(/^http:\/\/127\.0\.0\.1:/u);
 
       const audioMessage = received!.message!.audioMessage!;
+      expect(Object.hasOwn(audioMessage, "directPath")).toBe(false);
       const predictableUrl = new URL(audioMessage.url!);
       predictableUrl.pathname = `/_crabline/media/whatsapp/${encodeURIComponent(received!.key!.id!)}`;
       const predictableResponse = await fetch(predictableUrl);
