@@ -414,12 +414,12 @@ describe("slack provider", () => {
     });
     context.fixture.inboundMatch = { author: "user", nonce: "contains", strategy: "contains" };
     const endpoint = endpointFromDetails((await provider.probe(context)).details);
-    const waiting = provider.waitForInbound({
+    const waitContext = {
       ...context,
       nonce: "edited-nonce",
       since: new Date(Date.now() - 1000).toISOString(),
       timeoutMs: 500,
-    });
+    };
     const response = await fetch(endpoint, {
       body: JSON.stringify({
         event: {
@@ -442,7 +442,7 @@ describe("slack provider", () => {
     });
 
     expect(response.status).toBe(200);
-    await expect(waiting).resolves.toMatchObject({
+    await expect(provider.waitForInbound(waitContext)).resolves.toMatchObject({
       author: "user",
       id: "1700000002.000300",
       text: "edited ACK edited-nonce",
@@ -457,12 +457,12 @@ describe("slack provider", () => {
     const context = createContext(config);
     context.fixture.inboundMatch = { author: "user", nonce: "contains", strategy: "contains" };
     const endpoint = endpointFromDetails((await provider.probe(context)).details);
-    const waiting = provider.waitForInbound({
+    const waitContext = {
       ...context,
       nonce: "attachment-value",
       since: new Date(Date.now() - 1_000).toISOString(),
       timeoutMs: 500,
-    });
+    };
 
     const response = await fetch(endpoint, {
       body: JSON.stringify({
@@ -488,7 +488,7 @@ describe("slack provider", () => {
     });
 
     expect(response.status).toBe(200);
-    await expect(waiting).resolves.toMatchObject({
+    await expect(provider.waitForInbound(waitContext)).resolves.toMatchObject({
       id: "1700000001.000200",
       text: "block fallback\nattachment-value",
     });
@@ -501,12 +501,12 @@ describe("slack provider", () => {
     const context = createContext(config);
     context.fixture.inboundMatch = { author: "user", nonce: "contains", strategy: "contains" };
     const endpoint = endpointFromDetails((await provider.probe(context)).details);
-    const waiting = provider.waitForInbound({
+    const waitContext = {
       ...context,
       nonce: "table-cell",
       since: new Date(Date.now() - 1_000).toISOString(),
       timeoutMs: 500,
-    });
+    };
 
     const response = await fetch(endpoint, {
       body: JSON.stringify({
@@ -559,7 +559,7 @@ describe("slack provider", () => {
     });
 
     expect(response.status).toBe(200);
-    await expect(waiting).resolves.toMatchObject({
+    await expect(provider.waitForInbound(waitContext)).resolves.toMatchObject({
       id: "1700000001.000201",
       text: "table-cell\ntask title\ntask details\ntask output\nnested task",
     });
@@ -572,12 +572,12 @@ describe("slack provider", () => {
     const context = createContext(config);
     context.fixture.inboundMatch = { author: "user", nonce: "contains", strategy: "contains" };
     const endpoint = endpointFromDetails((await provider.probe(context)).details);
-    const waiting = provider.waitForInbound({
+    const waitContext = {
       ...context,
       nonce: "inline-https://example.test/nonce-tail",
       since: new Date(Date.now() - 1_000).toISOString(),
       timeoutMs: 500,
-    });
+    };
 
     const response = await fetch(endpoint, {
       body: JSON.stringify({
@@ -630,7 +630,7 @@ describe("slack provider", () => {
     });
 
     expect(response.status).toBe(200);
-    await expect(waiting).resolves.toMatchObject({
+    await expect(provider.waitForInbound(waitContext)).resolves.toMatchObject({
       id: "1700000001.000202",
       text: "inline-<@U1234567890> in <#C1234567890>:wave:<!here><!subteam^S1234567890>Jan 1-https://example.test/nonce-tail\nrepeat\nrepeat",
     });
@@ -643,12 +643,12 @@ describe("slack provider", () => {
     const context = createContext(config);
     context.fixture.inboundMatch = { author: "user", nonce: "contains", strategy: "contains" };
     const endpoint = endpointFromDetails((await provider.probe(context)).details);
-    const waiting = provider.waitForInbound({
+    const waitContext = {
       ...context,
       nonce: "card-action",
       since: new Date(Date.now() - 1_000).toISOString(),
       timeoutMs: 500,
-    });
+    };
 
     const response = await fetch(endpoint, {
       body: JSON.stringify({
@@ -681,7 +681,7 @@ describe("slack provider", () => {
     });
 
     expect(response.status).toBe(200);
-    await expect(waiting).resolves.toMatchObject({
+    await expect(provider.waitForInbound(waitContext)).resolves.toMatchObject({
       id: "1700000001.000203",
       text: "card-body\ncard subtitle\ncard subtext\ncard-action\nhero image\ncard icon",
     });
@@ -694,12 +694,12 @@ describe("slack provider", () => {
     const context = createContext(config);
     context.fixture.inboundMatch = { author: "user", nonce: "contains", strategy: "contains" };
     const endpoint = endpointFromDetails((await provider.probe(context)).details);
-    const waiting = provider.waitForInbound({
+    const waitContext = {
       ...context,
       nonce: "mention-nonce",
       since: new Date(Date.now() - 1_000).toISOString(),
       timeoutMs: 500,
-    });
+    };
 
     const response = await fetch(endpoint, {
       body: JSON.stringify({
@@ -717,7 +717,7 @@ describe("slack provider", () => {
     });
 
     expect(response.status).toBe(200);
-    await expect(waiting).resolves.toMatchObject({
+    await expect(provider.waitForInbound(waitContext)).resolves.toMatchObject({
       id: "1700000001.000204",
       text: "<@UAPP> mention-nonce",
     });
@@ -1016,13 +1016,13 @@ describe("slack provider", () => {
     });
     const endpoint = endpointFromDetails((await provider.probe(context)).details);
     const threadKey = "C1234567890:thread:1700000000.000100";
-    const waiting = provider.waitForInbound({
+    const waitContext = {
       ...context,
       nonce: "generic-thread",
       since: new Date(Date.now() - 1_000).toISOString(),
       threadId: threadKey,
       timeoutMs: 500,
-    });
+    };
     const scoped = await fetch(endpoint, {
       body: JSON.stringify({
         channelId: "C1234567890",
@@ -1035,7 +1035,7 @@ describe("slack provider", () => {
     });
 
     expect(scoped.status).toBe(200);
-    await expect(waiting).resolves.toMatchObject({
+    await expect(provider.waitForInbound(waitContext)).resolves.toMatchObject({
       id: "generic-scoped",
       threadId: threadKey,
     });
